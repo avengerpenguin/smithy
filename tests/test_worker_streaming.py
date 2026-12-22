@@ -1,8 +1,11 @@
 import asyncio
 from types import SimpleNamespace
+from typing import TypedDict
 from unittest.mock import patch
 
 import pytest
+from langgraph.errors import GraphRecursionError
+from langgraph.graph import END, StateGraph
 
 import factory_worker
 
@@ -21,13 +24,33 @@ def _values(state):
     return (), "values", state
 
 
+class CounterState(TypedDict, total=False):
+    count: int
+    messages: list
+
+
+def _counter_graph(target: int):
+    graph = StateGraph(CounterState)
+
+    def increment(state: CounterState) -> dict[str, int]:
+        return {"count": state.get("count", 0) + 1}
+
+    graph.add_node("increment", increment)
+    graph.set_entry_point("increment")
+    graph.add_conditional_edges(
+        "increment",
+        lambda state: END if state["count"] >= target else "increment",
+    )
+    return graph.compile()
+
+
 def test_stream_agent_prints_live_text_thinking_tools_and_returns_root_state(capsys) -> None:
     root_state = {"structured_response": "final", "messages": []}
     streamed_before_completion = []
 
     class Agent:
         async def astream(self, _input, **kwargs):
-            assert kwargs["config"] == {"recursion_limit": 80}
+            assert kwargs["config"] == {"recursion_limit": 200}
             assert kwargs["stream_mode"] == ["messages", "updates", "values"]
             assert kwargs["subgraphs"] is True
             yield (), "messages", (_message("Working"), {"langgraph_node": "model"})
@@ -59,6 +82,17 @@ def test_stream_agent_prints_live_text_thinking_tools_and_returns_root_state(cap
     assert '[smithy] tool call: shell {"command": "pwd"}' in output
     assert "[smithy] tool result (shell): directory listing" in output
     assert result is root_state
+
+
+def test_stream_agent_completes_after_previous_recursion_limit() -> None:
+    state = asyncio.run(factory_worker.stream_agent(_counter_graph(100), "do work", ""))
+
+    assert state["count"] == 100
+
+
+def test_stream_agent_retains_finite_recursion_limit() -> None:
+    with pytest.raises(GraphRecursionError):
+        asyncio.run(factory_worker.stream_agent(_counter_graph(201), "do work", ""))
 
 
 def test_stream_agent_redacts_token_split_across_message_chunks(capsys) -> None:
@@ -137,4 +171,4 @@ def test_run_agent_task_keeps_structured_result_and_retry_behavior(tmp_path) -> 
     assert len(attempts) == 2
     assert "Previous local attempt 1 did not finish cleanly" in attempts[1][0]["messages"][0]["content"]
     assert "preserve local changes, and do not delete or reclone it" in attempts[1][0]["messages"][0]["content"]
-    assert attempts[0][1]["config"] == {"recursion_limit": 80}
+    assert attempts[0][1]["config"] == {"recursion_limit": 200}
