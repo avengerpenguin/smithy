@@ -19,6 +19,9 @@ dependencies only; install development dependencies before running verification.
 - Typecheck: `mypy factory_worker.py`
 - Run tests: `python -m pytest -q`
 - Full verification gate: `PYTHONPATH=. ./scripts/verify_agent.sh`
+- Dependabot-authored PRs skip the agent-specific size and deterministic-gate steps;
+  CI instead runs `python -m pytest -q` and
+  `pre-commit run --from-ref origin/<base> --to-ref HEAD` on changed files.
 
 Use `python -m pytest` from the repository root so tests can import the local
 modules. The verification script invokes bare `pytest`, so it needs `PYTHONPATH=.`
@@ -53,11 +56,12 @@ pushed head before reporting success:
    blocked. Never report success until checks for the latest pushed head pass.
 
 ## Reviewable PRs
-Keep each complete PR diff under 350 changed lines. The CI gate rejects totals above
-350, and a stricter repository-specific limit takes precedence over a worker or
-`repos.yaml` default. Measure the full diff against the PR's intended base, counting
-additions plus deletions, including tests and documentation; do not count only the
-latest commit or use net line change. For example, use
+Keep each complete PR diff under 350 changed lines. CI enforces this limit for
+non-Dependabot PRs; Dependabot-authored PRs skip the agent-specific size check but
+should still remain reviewable. A stricter repository-specific limit takes precedence
+over a worker or `repos.yaml` default. Measure the full diff against the PR's intended
+base, counting additions plus deletions, including tests and documentation; do not
+count only the latest commit or use net line change. For example, use
 `git diff --shortstat <base>...HEAD` and add the reported insertions and deletions.
 
 If the diff is too large, preserve the work and apply “tidy first”: separate
