@@ -56,7 +56,9 @@ def test_empty_ci_fix_search_falls_back_to_new_issue() -> None:
     new_issues, _ = _paginated_search([_search_item(12)])
     gh = _github_with_searches((ci_fixes, Mock()), (new_issues, Mock()))
 
-    with patch.object(factory_worker, "preflight_repo_ready", return_value=(True, "ok")):
+    with patch.object(
+        factory_worker, "preflight_repo_ready", return_value=(True, "ok")
+    ):
         work = factory_worker.fetch_next_work_item(gh, {"owner/repo": {}})
 
     assert work is not None
@@ -88,7 +90,9 @@ def test_ci_fix_priority_is_preserved() -> None:
     new_issues, _ = _paginated_search([_search_item(2)])
     gh = _github_with_searches((ci_fixes, Mock()), (new_issues, Mock()))
 
-    with patch.object(factory_worker, "preflight_repo_ready", return_value=(True, "ok")):
+    with patch.object(
+        factory_worker, "preflight_repo_ready", return_value=(True, "ok")
+    ):
         work = factory_worker.fetch_next_work_item(gh, {"owner/repo": {}})
 
     assert work is not None
@@ -157,7 +161,9 @@ def test_worker_logs_traceback_context_and_retries(
             "load_config",
             return_value=({"poll_interval_seconds": 0}, enabled_repos),
         ),
-        patch.object(factory_worker, "get_github_client", side_effect=get_client) as get_client_mock,
+        patch.object(
+            factory_worker, "get_github_client", side_effect=get_client
+        ) as get_client_mock,
         patch.object(factory_worker, "fetch_next_work_item", side_effect=search),
         patch.object(factory_worker, "update_issue_state"),
         patch.object(factory_worker, "run_agent_task", agent),
@@ -173,14 +179,18 @@ def test_worker_logs_traceback_context_and_retries(
     assert f"RuntimeError: {failure} failed" in caplog.text
 
 
-def test_worker_propagates_cancellation_without_logging(caplog: pytest.LogCaptureFixture) -> None:
+def test_worker_propagates_cancellation_without_logging(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     async def direct_to_thread(function, *args, **kwargs):
         return function(*args, **kwargs)
 
     caplog.set_level(logging.ERROR)
     with (
         patch.object(factory_worker, "load_config", return_value=({}, {})),
-        patch.object(factory_worker, "get_github_client", side_effect=asyncio.CancelledError),
+        patch.object(
+            factory_worker, "get_github_client", side_effect=asyncio.CancelledError
+        ),
         patch.object(factory_worker.asyncio, "to_thread", new=direct_to_thread),
         pytest.raises(asyncio.CancelledError),
     ):

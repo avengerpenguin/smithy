@@ -38,7 +38,10 @@ def test_format_tool_call_truncates_large_arguments() -> None:
 
 def test_format_tool_call_keeps_small_arguments_intact() -> None:
     call = {"name": "shell", "args": {"command": "pwd"}}
-    assert factory_worker._format_tool_call(call) == '[smithy] tool call: shell {"command": "pwd"}\n'
+    assert (
+        factory_worker._format_tool_call(call)
+        == '[smithy] tool call: shell {"command": "pwd"}\n'
+    )
 
 
 def test_stream_agent_truncates_large_tool_results(capsys) -> None:
@@ -46,13 +49,17 @@ def test_stream_agent_truncates_large_tool_results(capsys) -> None:
 
     class Agent:
         async def astream(self, _input, **_kwargs):
-            yield (), "updates", {
-                "tools": {
-                    "messages": [
-                        _message(big_result, message_type="tool", name="shell")
-                    ]
-                }
-            }
+            yield (
+                (),
+                "updates",
+                {
+                    "tools": {
+                        "messages": [
+                            _message(big_result, message_type="tool", name="shell")
+                        ]
+                    }
+                },
+            )
             yield (), "values", {"structured_response": "done"}
 
     asyncio.run(factory_worker.stream_agent(Agent(), "do work", ""))
@@ -67,13 +74,19 @@ def test_stream_agent_truncates_large_tool_results(capsys) -> None:
 def test_stream_agent_keeps_small_tool_results_intact(capsys) -> None:
     class Agent:
         async def astream(self, _input, **_kwargs):
-            yield (), "updates", {
-                "tools": {
-                    "messages": [
-                        _message("directory listing", message_type="tool", name="shell")
-                    ]
-                }
-            }
+            yield (
+                (),
+                "updates",
+                {
+                    "tools": {
+                        "messages": [
+                            _message(
+                                "directory listing", message_type="tool", name="shell"
+                            )
+                        ]
+                    }
+                },
+            )
             yield (), "values", {"structured_response": "done"}
 
     asyncio.run(factory_worker.stream_agent(Agent(), "do work", ""))

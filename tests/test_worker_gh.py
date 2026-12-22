@@ -13,15 +13,16 @@ def _assert_remote_check_guidance(prompt: str) -> None:
     assert "allow delayed registration" in prompt
     assert "recheck the PR head before completion" in prompt
     assert "three watch/repair cycles" in prompt
-    assert "Pending, missing, stale, timed-out, or inaccessible checks are unverified" in prompt
+    assert (
+        "Pending, missing, stale, timed-out, or inaccessible checks are unverified"
+        in prompt
+    )
     assert "report blocked" in prompt
     assert "never success" in prompt
 
 
 def test_system_prompt_obeys_repository_size_limit_and_preserves_follow_ups() -> None:
-    prompt = factory_worker.build_system_prompt(
-        "owner/repo", {"max_diff_lines": 400}
-    )
+    prompt = factory_worker.build_system_prompt("owner/repo", {"max_diff_lines": 400})
 
     assert "strictly under 350" in prompt
     assert "additions plus deletions" in prompt
@@ -53,12 +54,16 @@ def test_agent_uses_gh_for_git_without_exposing_token(
     class Agent:
         async def astream(self, agent_input, **_kwargs):
             captured["prompt"] = agent_input["messages"][0]["content"]
-            yield (), "values", {
-                "structured_response": factory_worker.AgentRunResult(
-                    status="pr_opened", pr_number=23, summary="done"
-                ),
-                "messages": [],
-            }
+            yield (
+                (),
+                "values",
+                {
+                    "structured_response": factory_worker.AgentRunResult(
+                        status="pr_opened", pr_number=23, summary="done"
+                    ),
+                    "messages": [],
+                },
+            )
 
     def create_agent(**kwargs):
         captured["backend"] = kwargs["backend"]
@@ -100,10 +105,15 @@ def test_agent_uses_gh_for_git_without_exposing_token(
     assert "gh auth setup-git" not in captured["prompt"]
     assert "gh config set git_protocol" not in captured["prompt"]
     assert "gh pr create --draft" in captured["prompt"]
-    assert "Use `Closes #7` only if this PR completes the full issue" in captured["prompt"]
+    assert (
+        "Use `Closes #7` only if this PR completes the full issue" in captured["prompt"]
+    )
     assert "otherwise use `Refs #7`" in captured["prompt"]
     _assert_remote_check_guidance(captured["prompt"])
-    assert "HTTPS Git authentication are preconfigured in the image" in captured["system_prompt"]
+    assert (
+        "HTTPS Git authentication are preconfigured in the image"
+        in captured["system_prompt"]
+    )
     assert "`file_path` argument (not `path`)" in captured["system_prompt"]
     assert "gh auth setup-git" not in captured["system_prompt"]
     assert token not in captured["prompt"]
@@ -120,12 +130,16 @@ def test_ci_fix_prompt_uses_gh_to_checkout_pull_request(tmp_path, monkeypatch) -
     class Agent:
         async def astream(self, agent_input, **_kwargs):
             captured["prompt"] = agent_input["messages"][0]["content"]
-            yield (), "values", {
-                "structured_response": factory_worker.AgentRunResult(
-                    status="blocked", summary="done"
-                ),
-                "messages": [],
-            }
+            yield (
+                (),
+                "values",
+                {
+                    "structured_response": factory_worker.AgentRunResult(
+                        status="blocked", summary="done"
+                    ),
+                    "messages": [],
+                },
+            )
 
     with (
         patch.object(factory_worker, "WORKSPACE_ROOT", tmp_path),

@@ -14,12 +14,16 @@ def test_agent_uses_builtin_tools_and_gh_prompts_without_mcp(tmp_path, kind) -> 
     class Agent:
         async def astream(self, agent_input, **_kwargs):
             captured["prompt"] = agent_input["messages"][0]["content"]
-            yield (), "values", {
-                "structured_response": factory_worker.AgentRunResult(
-                    status="blocked", summary="done"
-                ),
-                "messages": [],
-            }
+            yield (
+                (),
+                "values",
+                {
+                    "structured_response": factory_worker.AgentRunResult(
+                        status="blocked", summary="done"
+                    ),
+                    "messages": [],
+                },
+            )
 
     def create_agent(**kwargs):
         captured["agent_options"] = kwargs
