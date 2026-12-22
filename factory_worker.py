@@ -194,7 +194,11 @@ additional notes; the memory index is loaded into your context automatically. If
 memory index does not yet exist, continue without it and create it when saving a
 durable lesson. Save concise, repository-labelled reusable lessons there, not in the
 disposable checkout. Verify memories against the current repository instructions,
-which take precedence. Never save credentials, secrets, or transient logs.
+which take precedence. Before returning your final result, decide whether this task
+produced a reusable lesson. If it did, use the file tools to write or update a concise
+repository-labelled note under `{WORKSPACE_ROOT}/memories` and update its index
+(`AGENTS.md`); preserve existing notes rather than replacing unrelated content. Do not
+claim a lesson was saved unless the write succeeded. Never save credentials, secrets, or transient logs.
 
 HARD GUARDRAILS:
 1. Read `AGENTS.md` in the repository root first and follow all repo-specific
@@ -526,6 +530,14 @@ async def run_agent_task(
             f"and push the updated commit.\n"
             f"4. {verification_steps}"
         )
+
+    task_prompt += (
+        "\nBefore returning your final result, save concise, repository-labelled "
+        "reusable lessons produced by this task to `/workspace/memories/AGENTS.md` "
+        "or a concise note indexed there; update its index when adding a separate "
+        "note. Preserve existing notes and never save credentials, secrets, or "
+        "transient logs."
+    )
 
     max_retries = repo_cfg.get("max_local_retries", 3)
     last_result: AgentRunResult | None = None

@@ -21,6 +21,15 @@ def _assert_remote_check_guidance(prompt: str) -> None:
     assert "never success" in prompt
 
 
+def _assert_memory_persistence_guidance(prompt: str) -> None:
+    prompt = prompt.lower()
+    assert "before returning your final result" in prompt
+    assert "save concise, repository-labelled reusable lessons" in prompt
+    assert "/workspace/memories/agents.md" in prompt
+    assert "update its index" in prompt
+    assert "never save credentials, secrets, or transient logs" in prompt
+
+
 def test_system_prompt_obeys_repository_size_limit_and_preserves_follow_ups() -> None:
     prompt = factory_worker.build_system_prompt("owner/repo", {"max_diff_lines": 400})
 
@@ -35,6 +44,7 @@ def test_system_prompt_obeys_repository_size_limit_and_preserves_follow_ups() ->
     assert "reserve\n   `Closes #<number>`" in prompt
     assert "additional\n   PRs and remaining work in the summary" in prompt
     assert "retaining the primary `pr_number`" in prompt
+    _assert_memory_persistence_guidance(prompt)
 
     stricter_prompt = factory_worker.build_system_prompt(
         "owner/repo", {"max_diff_lines": 240}
@@ -110,6 +120,7 @@ def test_agent_uses_gh_for_git_without_exposing_token(
     )
     assert "otherwise use `Refs #7`" in captured["prompt"]
     _assert_remote_check_guidance(captured["prompt"])
+    _assert_memory_persistence_guidance(captured["prompt"])
     assert (
         "HTTPS Git authentication are preconfigured in the image"
         in captured["system_prompt"]
@@ -167,6 +178,7 @@ def test_ci_fix_prompt_uses_gh_to_checkout_pull_request(tmp_path, monkeypatch) -
     assert "gh pr checks 7 --repo owner/repo" in prompt
     assert "gh run view <run-id> --repo owner/repo --log-failed" in prompt
     _assert_remote_check_guidance(prompt)
+    _assert_memory_persistence_guidance(prompt)
     assert "GitHub MCP" not in prompt
     assert "gh auth setup-git" not in prompt
     assert "gh config set git_protocol" not in prompt

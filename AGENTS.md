@@ -38,7 +38,10 @@ concise, repository-labelled, reusable commands, pitfalls, and lessons in this
 directory, updating its `AGENTS.md` index when adding notes. Current repository
 instructions take precedence over stale memories. A missing index on first use is
 normal; continue without it and create it when saving the first reusable lesson.
-Never store credentials, secrets, or transient logs.
+Before returning a final result, decide whether the task produced a reusable lesson;
+when it did, write or update a concise repository-labelled note under `/workspace/memories`
+and update its `AGENTS.md` index. Preserve unrelated existing notes, confirm the write
+succeeded, and never store credentials, secrets, or transient logs.
 
 ## Remote PR Verification
 After creating a PR or pushing any update, require passing checks for the latest
