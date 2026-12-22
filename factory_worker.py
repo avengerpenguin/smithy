@@ -16,7 +16,7 @@ from github import Auth, Github, GithubException, GithubIntegration
 from github.Issue import Issue
 from langchain.agents.middleware import wrap_tool_call
 from langchain_openai import ChatOpenAI
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 
 logger = logging.getLogger(__name__)
 
@@ -293,6 +293,15 @@ def _iter_update_messages(value: Any):
             yield from _iter_update_messages(child)
 
 
+TRACE_MAX_CHARS = 300
+
+
+def _truncate_trace(text: str, limit: int = TRACE_MAX_CHARS) -> str:
+    if len(text) <= limit:
+        return text
+    return f"{text[:limit]}… [truncated {len(text) - limit} chars]"
+
+
 def _format_tool_call(call: Any) -> str:
     if isinstance(call, dict):
         name = call.get("name", "unknown")
@@ -301,7 +310,7 @@ def _format_tool_call(call: Any) -> str:
         name = getattr(call, "name", "unknown")
         arguments = getattr(call, "args", getattr(call, "arguments", {}))
     rendered_args = json.dumps(arguments, ensure_ascii=False, default=str)
-    return f"[smithy] tool call: {name} {rendered_args}\n"
+    return f"[smithy] tool call: {name} {_truncate_trace(rendered_args)}\n"
 
 
 async def stream_agent(agent: Any, prompt: str, token: str) -> dict[str, Any]:
@@ -336,7 +345,8 @@ async def stream_agent(agent: Any, prompt: str, token: str) -> dict[str, Any]:
                     redactor.write(_format_tool_call(call))
                 if getattr(message, "type", None) == "tool":
                     name = getattr(message, "name", "tool")
-                    redactor.write(f"[smithy] tool result ({name}): {_message_text(message)}\n")
+                    result_text = _truncate_trace(_message_text(message))
+                    redactor.write(f"[smithy] tool result ({name}): {result_text}\n")
         elif mode == "values" and not namespace:
             state = chunk
 
@@ -389,7 +399,7 @@ async def run_agent_task(
 
     llm = ChatOpenAI(
         base_url=GATEWAY_URL,
-        api_key="local-gateway",
+        api_key=SecretStr("local-gateway"),
         model=repo_cfg["model"],
         temperature=0.1,
     )
