@@ -6,15 +6,22 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
-      GITHUB_APP_ID: ${GITHUB_APP_ID}
-      GITHUB_INSTALLATION_ID: ${GITHUB_INSTALLATION_ID}
-      GITHUB_PRIVATE_KEY: ${GITHUB_PRIVATE_KEY}
-      # Replace <app-id> with your GitHub App's numeric ID for verified bot email attribution
-      GIT_AUTHOR_EMAIL: "${GITHUB_APP_ID}+smithy[bot]@github.com"
-      GIT_COMMITTER_EMAIL: "${GITHUB_APP_ID}+smithy[bot]@github.com"
-      GATEWAY_URL: ${GATEWAY_URL:-http://docker.internal}
+      GIT_AUTHOR_EMAIL: "6336821+smithy-ogg[bot]@github.com"
+      GIT_COMMITTER_EMAIL: "6336821+smithy-ogg[bot]@github.com"
       SMITHY_CONFIG: /app/repos.yaml
+    secrets:
+      - github_app_id
+      - github_installation_id
+      - github_private_key
     volumes:
       - ./repos.yaml:/app/repos.yaml:ro
     tmpfs:
       - /workspace:exec,size=4G
+
+secrets:
+  github_app_id:
+    environment: GITHUB_APP_ID
+  github_installation_id:
+    environment: GITHUB_INSTALLATION_ID
+  github_private_key:
+    environment: GITHUB_PRIVATE_KEY

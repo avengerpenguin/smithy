@@ -1,6 +1,8 @@
 import asyncio
+import logging
 import os
 import shutil
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -12,16 +14,15 @@ from github.Issue import Issue
 from langchain.mcp import MCPAdapter
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field
-from keyring import get_password
+
+logger = logging.getLogger(__name__)
 
 # --- Environment & Gateway Config ---
-GITHUB_APP_ID = get_password("smithy", "GITHUB_APP_ID")
-GITHUB_INSTALLATION_ID = get_password("smithy", "GITHUB_INSTALLATION_ID")
-GITHUB_PRIVATE_KEY = get_password("smithy", "GITHUB_PRIVATE_KEY")
-
-GATEWAY_URL = os.getenv("GATEWAY_URL", "http://docker.internal.local:5276/v1")
+GATEWAY_URL = os.getenv("GATEWAY_URL", "http://host.docker.internal:5276/v1")
 CONFIG_PATH = Path(os.getenv("SMITHY_CONFIG", "/app/repos.yaml"))
 WORKSPACE_ROOT = Path("/workspace")
+SECRET_DIR = Path("/run/secrets")
+GITHUB_MCP_URL = "https://api.githubcopilot.com/mcp/"
 
 
 class AgentRunResult(BaseModel):
@@ -48,13 +49,45 @@ def load_config() -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     return defaults, enabled_repos
 
 
+def _read_secret(name: str, default_filename: str) -> str:
+    file_env_var = f"{name}_FILE"
+    secret_path = Path(os.getenv(file_env_var, str(SECRET_DIR / default_filename)))
+    try:
+        secret = secret_path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        raise SystemExit(f"Unable to read required {name} secret from {secret_path}") from None
+    if not secret:
+        raise SystemExit(f"Required {name} secret is empty: {secret_path}")
+    return secret
+
+
+def load_github_app_credentials() -> tuple[int, int, str]:
+    app_id_text = _read_secret("GITHUB_APP_ID", "github_app_id")
+    installation_id_text = _read_secret("GITHUB_INSTALLATION_ID", "github_installation_id")
+    private_key = _read_secret("GITHUB_PRIVATE_KEY", "github_private_key")
+    try:
+        app_id = int(app_id_text)
+    except ValueError:
+        raise SystemExit("GITHUB_APP_ID secret must contain an integer") from None
+    try:
+        installation_id = int(installation_id_text)
+    except ValueError:
+        raise SystemExit("GITHUB_INSTALLATION_ID secret must contain an integer") from None
+    if app_id <= 0:
+        raise SystemExit("GITHUB_APP_ID secret must contain a positive integer")
+    if installation_id <= 0:
+        raise SystemExit("GITHUB_INSTALLATION_ID secret must contain a positive integer")
+    return app_id, installation_id, private_key
+
+
 def get_github_client() -> tuple[Github, str]:
     """Authenticate as smithy[bot] and return both the PyGithub client and raw
     installation token."""
-    app_auth = Auth.AppAuth(GITHUB_APP_ID, GITHUB_PRIVATE_KEY)
+    app_id, installation_id, private_key = load_github_app_credentials()
+    app_auth = Auth.AppAuth(app_id, private_key)
     integration = GithubIntegration(auth=app_auth)
-    gh = integration.get_github_for_installation(GITHUB_INSTALLATION_ID)
-    token = integration.get_access_token(GITHUB_INSTALLATION_ID).token
+    gh = integration.get_github_for_installation(installation_id)
+    token = integration.get_access_token(installation_id).token
     return gh, token
 
 
@@ -81,7 +114,8 @@ def fetch_next_work_item(
 
     for kind, label in [("ci_fix", "agent-fix-ci"), ("new_issue", "agent-ready")]:
         query = f"is:open label:{label} {repo_qualifiers}"
-        for issue in gh.search_issues(query=query, sort="updated", order="asc")[:5]:
+        issues = gh.search_issues(query=query, sort="updated", order="asc")
+        for issue in islice(issues, 5):
             repo_full = issue.repository.full_name
             if repo_full not in enabled_repos:
                 continue
@@ -139,6 +173,37 @@ push directly to `main`.
 """
 
 
+async def discover_github_tools(token: str) -> list[Any]:
+    """Connect to GitHub MCP and report structured, credential-safe failures."""
+    try:
+        adapter = MCPAdapter({
+            "mcpServers": {
+                "github": {
+                    "transport": "http",
+                    "url": GITHUB_MCP_URL,
+                    "headers": {
+                        "Authorization": f"Bearer {token}"
+                    }
+                },
+            },
+        })
+        return await adapter.list_tools()
+    except Exception as error:
+        def redact(value: Any) -> str:
+            return str(value).replace(token, "[REDACTED]") if token else str(value)
+
+        logger.error(
+            "[smithy] GitHub MCP tool discovery failed: endpoint=%s operation=list_tools "
+            "error_type=%s code=%s message=%s data=%s",
+            GITHUB_MCP_URL,
+            type(error).__name__,
+            redact(getattr(error, "code", None)),
+            redact(getattr(error, "message", str(error))),
+            redact(getattr(error, "data", None)),
+        )
+        raise
+
+
 async def run_agent_task(
     token: str, kind: str, repo: str, issue: Issue, repo_cfg: dict[str, Any],
 ) -> AgentRunResult:
@@ -153,18 +218,7 @@ async def run_agent_task(
         temperature=0.1,
     )
 
-    adapter = MCPAdapter({
-        "mcpServers": {
-            "github": {
-                "transport": "http",
-                "url": "https://api.githubcopilot.com/mcp/",
-                "headers": {
-                    "Authorization": f"Bearer ${token}"
-                }
-            },
-        },
-    })
-    tools = await adapter.list_tools()
+    tools = await discover_github_tools(token)
 
     agent = create_deep_agent(
         model=llm,
@@ -231,23 +285,31 @@ async def run_agent_task(
 async def worker_loop() -> None:
     print("[smithy] Worker started. Watching configured repositories...", flush=True)
     while True:
-        defaults, enabled_repos = load_config()
-        poll_seconds = defaults.get("poll_interval_seconds", 30)
-
+        poll_seconds = 30
+        phase = "loading configuration"
         try:
+            defaults, enabled_repos = load_config()
+            poll_seconds = defaults.get("poll_interval_seconds", poll_seconds)
+
+            phase = "GitHub authentication"
             gh, token = await asyncio.to_thread(get_github_client)
+
+            phase = "work-item search"
             work = await asyncio.to_thread(fetch_next_work_item, gh, enabled_repos)
             if not work:
+                phase = "idle wait"
                 await asyncio.sleep(poll_seconds)
                 continue
 
             kind, repo, issue = work
             repo_cfg = enabled_repos[repo]
+            work_item = f"{kind} on {repo}#{issue.number}"
             print(
                 f"[smithy] Claimed {kind} on {repo}#{issue.number}: {issue.title}",
                 flush=True,
             )
 
+            phase = f"marking {work_item} as working"
             await asyncio.to_thread(
                 update_issue_state,
                 issue,
@@ -255,8 +317,10 @@ async def worker_loop() -> None:
                 remove_labels=["agent-ready", "agent-fix-ci"],
             )
 
+            phase = f"running {work_item}"
             result = await run_agent_task(token, kind, repo, issue, repo_cfg)
             if result.status in ("pr_opened", "pr_updated") and result.pr_number:
+                phase = f"updating {work_item} after agent completion"
                 await asyncio.to_thread(
                     update_issue_state,
                     issue,
@@ -268,12 +332,13 @@ async def worker_loop() -> None:
                     flush=True,
                 )
             else:
+                phase = f"marking {work_item} as stuck"
                 await asyncio.to_thread(
                     update_issue_state,
                     issue,
                     add_labels=["agent-stuck"],
                     remove_labels=["agent-working"],
-                    comment=f"🛑 **`smithy[bot]` got stuck** and stopped "
+                    comment=f"🛑 **`smithy-ogg[bot]` got stuck** and stopped "
                             f"retrying.\n\n**Reason:** {result.summary}",
                 )
                 print(
@@ -281,8 +346,8 @@ async def worker_loop() -> None:
                     flush=True,
                 )
 
-        except Exception as exc:
-            print(f"[smithy error] {exc}", flush=True)
+        except Exception:
+            logger.exception("[smithy error] phase=%s", phase)
             await asyncio.sleep(poll_seconds)
 
 

@@ -2,7 +2,10 @@ FROM python:3.15-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    UV_SYSTEM_PYTHON=1
+    UV_SYSTEM_PYTHON=1 \
+    GITHUB_APP_ID_FILE=/run/secrets/github_app_id \
+    GITHUB_INSTALLATION_ID_FILE=/run/secrets/github_installation_id \
+    GITHUB_PRIVATE_KEY_FILE=/run/secrets/github_private_key
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
