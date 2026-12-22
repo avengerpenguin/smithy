@@ -16,7 +16,7 @@ from github import Auth, Github, GithubException, GithubIntegration
 from github.Issue import Issue
 from langchain.agents.middleware import wrap_tool_call
 from langchain_openai import ChatOpenAI
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 
 logger = logging.getLogger(__name__)
 
@@ -389,7 +389,7 @@ async def run_agent_task(
 
     llm = ChatOpenAI(
         base_url=GATEWAY_URL,
-        api_key="local-gateway",
+        api_key=SecretStr("local-gateway"),
         model=repo_cfg["model"],
         temperature=0.1,
     )
