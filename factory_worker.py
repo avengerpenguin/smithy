@@ -1,7 +1,9 @@
 import asyncio
+import json
 import logging
 import os
 import shutil
+import sys
 from itertools import islice
 from pathlib import Path
 from typing import Any
@@ -204,6 +206,130 @@ async def discover_github_tools(token: str) -> list[Any]:
         raise
 
 
+class _ProgressRedactor:
+    def __init__(self, secret: str) -> None:
+        self.secret = secret
+        self.pending = ""
+
+    def write(self, text: str, *, final: bool = False) -> None:
+        buffered = self.pending + text
+        if self.secret:
+            buffered = buffered.replace(self.secret, "[REDACTED]")
+        if final or not self.secret:
+            safe_length = len(buffered)
+        else:
+            safe_length = len(buffered)
+            for overlap in range(min(len(self.secret) - 1, len(buffered)), 0, -1):
+                if buffered.endswith(self.secret[:overlap]):
+                    safe_length -= overlap
+                    break
+        safe_text = buffered[:safe_length]
+        self.pending = buffered[safe_length:]
+        if final:
+            safe_text += self.pending
+            self.pending = ""
+        if safe_text:
+            print(safe_text, file=sys.stderr, end="", flush=True)
+
+
+def _message_text(message: Any) -> str:
+    parts: list[str] = []
+    content = getattr(message, "content", "")
+    blocks = content if isinstance(content, list) else [content]
+    for block in blocks:
+        if isinstance(block, str):
+            parts.append(block)
+        elif isinstance(block, dict):
+            text = block.get("text") or block.get("reasoning") or block.get("summary")
+            if text:
+                label = "thinking" if block.get("type") in ("reasoning", "thinking") else ""
+                parts.append(f"[{label}] {text}" if label else str(text))
+
+    for source in (message, getattr(message, "additional_kwargs", {})):
+        if isinstance(source, dict):
+            reasoning = next(
+                (source[key] for key in ("reasoning", "reasoning_content", "thinking") if source.get(key)),
+                None,
+            )
+        else:
+            reasoning = next(
+                (getattr(source, key, None) for key in ("reasoning", "reasoning_content", "thinking")
+                 if getattr(source, key, None)),
+                None,
+            )
+        if reasoning:
+            parts.append(f"[thinking] {reasoning}")
+    return "".join(str(part) for part in parts)
+
+
+def _iter_update_messages(value: Any):
+    if isinstance(value, dict):
+        messages = value.get("messages")
+        if isinstance(messages, (list, tuple)):
+            yield from messages
+            return
+        for child in value.values():
+            yield from _iter_update_messages(child)
+    elif isinstance(value, (list, tuple)):
+        for child in value:
+            yield from _iter_update_messages(child)
+
+
+def _format_tool_call(call: Any) -> str:
+    if isinstance(call, dict):
+        name = call.get("name", "unknown")
+        arguments = call.get("args", call.get("arguments", {}))
+    else:
+        name = getattr(call, "name", "unknown")
+        arguments = getattr(call, "args", getattr(call, "arguments", {}))
+    rendered_args = json.dumps(arguments, ensure_ascii=False, default=str)
+    return f"[smithy] tool call: {name} {rendered_args}\n"
+
+
+async def stream_agent(agent: Any, prompt: str, token: str) -> dict[str, Any]:
+    """Stream agent activity to stderr and return the final root graph state."""
+    redactor = _ProgressRedactor(token)
+    state: dict[str, Any] | None = None
+    active_message: tuple[Any, Any] | None = None
+    async for namespace, mode, chunk in agent.astream(
+        {"messages": [{"role": "user", "content": prompt}]},
+        config={"recursion_limit": 80},
+        stream_mode=["messages", "updates", "values"],
+        subgraphs=True,
+    ):
+        if mode == "messages":
+            message, metadata = chunk
+            text = _message_text(message)
+            if text:
+                node = metadata.get("langgraph_node", "agent")
+                message_key = (namespace, node)
+                if active_message != message_key:
+                    if active_message is not None:
+                        redactor.write("\n")
+                    redactor.write(f"[smithy] {node}: ")
+                    active_message = message_key
+                redactor.write(text)
+        elif mode == "updates":
+            if active_message is not None:
+                redactor.write("\n")
+                active_message = None
+            for message in _iter_update_messages(chunk):
+                for call in getattr(message, "tool_calls", ()) or ():
+                    redactor.write(_format_tool_call(call))
+                if getattr(message, "type", None) == "tool":
+                    name = getattr(message, "name", "tool")
+                    redactor.write(f"[smithy] tool result ({name}): {_message_text(message)}\n")
+        elif mode == "values" and not namespace:
+            state = chunk
+
+    if active_message is not None:
+        redactor.write("\n")
+    redactor.write("", final=True)
+    if state is None:
+        raise RuntimeError("Agent stream completed without a final root state")
+    return state
+
+
 async def run_agent_task(
     token: str, kind: str, repo: str, issue: Issue, repo_cfg: dict[str, Any],
 ) -> AgentRunResult:
@@ -268,10 +394,7 @@ async def run_agent_task(
                 f"Draft PR is open."
             )
 
-        state = await agent.ainvoke(
-            {"messages": [{"role": "user", "content": prompt}]},
-            config={"recursion_limit": 80},
-        )
+        state = await stream_agent(agent, prompt, token)
         last_result = state["structured_response"]
         if last_result.status in ("pr_opened", "pr_updated") and last_result.pr_number:
             return last_result
