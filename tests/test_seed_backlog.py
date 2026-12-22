@@ -7,8 +7,12 @@ import seed_backlog
 
 def test_get_github_client_uses_keychain_token() -> None:
     with (
-        patch.multiple(seed_backlog, Github=DEFAULT, GithubIntegration=DEFAULT) as clients,
-        patch.object(seed_backlog.keyring, "get_password", return_value="test-token") as get_password,
+        patch.multiple(
+            seed_backlog, Github=DEFAULT, GithubIntegration=DEFAULT
+        ) as clients,
+        patch.object(
+            seed_backlog.keyring, "get_password", return_value="test-token"
+        ) as get_password,
         patch.object(seed_backlog.getpass, "getuser", return_value="test-user"),
         patch.object(seed_backlog.Auth, "Token") as token_auth,
     ):
@@ -21,9 +25,13 @@ def test_get_github_client_uses_keychain_token() -> None:
 
 
 @pytest.mark.parametrize("token", [None, ""])
-def test_get_github_client_fails_when_keychain_token_is_missing(token: str | None) -> None:
+def test_get_github_client_fails_when_keychain_token_is_missing(
+    token: str | None,
+) -> None:
     with (
-        patch.multiple(seed_backlog, Github=DEFAULT, GithubIntegration=DEFAULT) as clients,
+        patch.multiple(
+            seed_backlog, Github=DEFAULT, GithubIntegration=DEFAULT
+        ) as clients,
         patch.object(seed_backlog.keyring, "get_password", return_value=token),
         patch.object(seed_backlog.getpass, "getuser", return_value="test-user"),
         patch.object(seed_backlog.Auth, "Token") as token_auth,

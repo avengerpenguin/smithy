@@ -23,14 +23,22 @@ def _set_secret_files(
         monkeypatch.setenv(variable, str(path))
 
 
-def test_load_github_app_credentials_reads_configured_files(monkeypatch, tmp_path) -> None:
+def test_load_github_app_credentials_reads_configured_files(
+    monkeypatch, tmp_path
+) -> None:
     private_key = "-----BEGIN PRIVATE KEY-----\nsecret\n-----END PRIVATE KEY-----\n"
     _set_secret_files(monkeypatch, tmp_path, "123\n", "456\n", private_key)
 
-    assert factory_worker.load_github_app_credentials() == (123, 456, private_key.rstrip())
+    assert factory_worker.load_github_app_credentials() == (
+        123,
+        456,
+        private_key.rstrip(),
+    )
 
 
-def test_load_github_app_credentials_uses_default_secret_paths(monkeypatch, tmp_path) -> None:
+def test_load_github_app_credentials_uses_default_secret_paths(
+    monkeypatch, tmp_path
+) -> None:
     monkeypatch.delenv("GITHUB_APP_ID_FILE", raising=False)
     monkeypatch.delenv("GITHUB_INSTALLATION_ID_FILE", raising=False)
     monkeypatch.delenv("GITHUB_PRIVATE_KEY_FILE", raising=False)
@@ -93,11 +101,15 @@ def test_load_github_app_credentials_does_not_echo_secret_on_read_error(
     assert "private-key" not in str(error.value)
 
 
-def test_get_github_client_authenticates_with_docker_secrets(monkeypatch, tmp_path) -> None:
+def test_get_github_client_authenticates_with_docker_secrets(
+    monkeypatch, tmp_path
+) -> None:
     private_key = "-----BEGIN PRIVATE KEY-----\nsecret\n-----END PRIVATE KEY-----"
     _set_secret_files(monkeypatch, tmp_path, "123", "456", private_key)
     with (
-        patch.multiple(factory_worker, Github=DEFAULT, GithubIntegration=DEFAULT) as clients,
+        patch.multiple(
+            factory_worker, Github=DEFAULT, GithubIntegration=DEFAULT
+        ) as clients,
         patch.object(factory_worker.Auth, "AppAuth") as app_auth,
     ):
         gh, token = factory_worker.get_github_client()

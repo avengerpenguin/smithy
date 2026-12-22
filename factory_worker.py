@@ -28,12 +28,18 @@ SECRET_DIR = Path("/run/secrets")
 
 
 class AgentRunResult(BaseModel):
-    status: str = Field(description="'pr_opened', 'pr_updated', or 'blocked'")
+    status: str = Field(
+        description="'pr_opened', 'pr_updated', 'decomposed', or 'blocked'"
+    )
     pr_number: int | None = Field(
         default=None,
         description="The PR number created or updated",
     )
     branch_name: str | None = Field(default=None, description="Git branch name pushed")
+    sub_issues: list[int] = Field(
+        default_factory=list,
+        description="Sub-issue numbers created when status is 'decomposed'",
+    )
     summary: str = Field(
         description=(
             "Concise summary of changes and verification, including additional PRs or "
@@ -209,9 +215,17 @@ files.
    over others' work. Use `Refs #<number>` for partial slices and reserve
    `Closes #<number>` for the PR that completes the entire issue. Include additional
    PRs and remaining work in the summary while retaining the primary `pr_number`.
-6. Before pushing any commit, you MUST run `./scripts/verify_agent.sh` (and
+6. Assess the task's blast radius before writing code. If the issue requires
+   creating a new subsystem AND wiring it in, touches more than 3 files, or would
+   exceed {max_lines} changed lines, do NOT write code. Instead create 2-4 small
+   sequential sub-issues with `gh issue create`: apply `--label agent-ready` only
+   to the first sub-issue so dependent slices don't race, and note
+   `Part of #<parent>` and `Depends on #<prev>` in the bodies. Comment the list of
+   sub-issues on the parent issue, then return `status='decomposed'` with
+   `sub_issues` set to the new issue numbers.
+7. Before pushing any commit, you MUST run `./scripts/verify_agent.sh` (and
 `pre-commit run --all-files` if `.pre-commit-config.yaml` exists) and ensure it exits 0.
-7. Always open PRs as **Draft PRs** linked to the issue. Use closing keywords only
+8. Always open PRs as **Draft PRs** linked to the issue. Use closing keywords only
 when that PR completes the issue. Never
 push directly to `main`.
 """
@@ -531,6 +545,8 @@ async def run_agent_task(
         last_result = state["structured_response"]
         if last_result.status in ("pr_opened", "pr_updated") and last_result.pr_number:
             return last_result
+        if last_result.status == "decomposed":
+            return last_result
 
     return last_result or AgentRunResult(
         status="blocked",
@@ -585,6 +601,25 @@ async def worker_loop() -> None:
                 print(
                     f"[smithy] Completed {repo}#{issue.number} -> PR #"
                     f"{result.pr_number}",
+                    flush=True,
+                )
+            elif result.status == "decomposed":
+                phase = f"decomposing {work_item} into sub-issues"
+                links = "\n".join(f"- #{n}" for n in result.sub_issues)
+                await asyncio.to_thread(
+                    update_issue_state,
+                    issue,
+                    add_labels=["agent-epic"],
+                    remove_labels=["agent-working"],
+                    comment=(
+                        f"🧩 **`smithy-ogg[bot]` decomposed this issue** into "
+                        f"sequential sub-issues:\n\n{links}\n\n"
+                        f"{result.summary}"
+                    ),
+                )
+                print(
+                    f"[smithy] Decomposed {repo}#{issue.number} -> sub-issues "
+                    f"{result.sub_issues}",
                     flush=True,
                 )
             else:

@@ -49,9 +49,7 @@ def test_precommit_config_exists() -> None:
 
 def test_precommit_config_has_local_repo() -> None:
     local_repos = _local_hook_repos(_load_config())
-    assert local_repos, (
-        "pre-commit config must contain a 'local' repo for custom hooks"
-    )
+    assert local_repos, "pre-commit config must contain a 'local' repo for custom hooks"
 
 
 def test_precommit_config_runs_pytest_on_python_files() -> None:

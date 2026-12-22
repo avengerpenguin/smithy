@@ -1,8 +1,9 @@
 name: CI & Smithy Feedback Loop
 
 on:
+  push:
+    branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened]
 
 permissions:
   contents: read

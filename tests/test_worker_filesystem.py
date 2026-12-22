@@ -8,7 +8,9 @@ import factory_worker
 
 
 @pytest.mark.parametrize("kind", ["new_issue", "ci_fix"])
-def test_task_backend_shares_shell_checkout_paths_with_file_tools(tmp_path, kind) -> None:
+def test_task_backend_shares_shell_checkout_paths_with_file_tools(
+    tmp_path, kind
+) -> None:
     captured = {}
 
     class Agent:
@@ -29,15 +31,18 @@ def test_task_backend_shares_shell_checkout_paths_with_file_tools(tmp_path, kind
         backend = kwargs["backend"]
         captured["backend"] = backend
         captured["system_prompt"] = kwargs["system_prompt"]
-        assert backend.read(str(tmp_path / "repo" / "AGENTS.md")).file_data[
-            "content"
-        ] == "repository rules\n"
+        assert (
+            backend.read(str(tmp_path / "repo" / "AGENTS.md")).file_data["content"]
+            == "repository rules\n"
+        )
         return Agent()
 
     with (
         patch.object(factory_worker, "WORKSPACE_ROOT", tmp_path),
         patch.object(factory_worker, "ChatOpenAI"),
-        patch.object(factory_worker, "prepare_repository_checkout", side_effect=prepare_checkout),
+        patch.object(
+            factory_worker, "prepare_repository_checkout", side_effect=prepare_checkout
+        ),
         patch.object(factory_worker, "create_deep_agent", side_effect=create_agent),
     ):
         result = asyncio.run(

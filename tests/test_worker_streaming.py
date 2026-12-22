@@ -44,7 +44,9 @@ def _counter_graph(target: int):
     return graph.compile()
 
 
-def test_stream_agent_prints_live_text_thinking_tools_and_returns_root_state(capsys) -> None:
+def test_stream_agent_prints_live_text_thinking_tools_and_returns_root_state(
+    capsys,
+) -> None:
     root_state = {"structured_response": "final", "messages": []}
     streamed_before_completion = []
 
@@ -55,26 +57,50 @@ def test_stream_agent_prints_live_text_thinking_tools_and_returns_root_state(cap
             assert kwargs["subgraphs"] is True
             yield (), "messages", (_message("Working"), {"langgraph_node": "model"})
             streamed_before_completion.append(capsys.readouterr().err)
-            yield ("child:1",), "messages", (
-                _message([{"type": "reasoning", "reasoning": "Checking the request"}]),
-                {"langgraph_node": "subagent"},
+            yield (
+                ("child:1",),
+                "messages",
+                (
+                    _message(
+                        [{"type": "reasoning", "reasoning": "Checking the request"}]
+                    ),
+                    {"langgraph_node": "subagent"},
+                ),
             )
-            yield (), "updates", {
-                "model": {
-                    "messages": [
-                        _message(
-                            tool_calls=[{"name": "shell", "args": {"command": "pwd"}}]
-                        )
-                    ]
-                }
-            }
-            yield ("child:1",), "updates", {
-                "tools": {"messages": [_message("directory listing", message_type="tool", name="shell")]}
-            }
+            yield (
+                (),
+                "updates",
+                {
+                    "model": {
+                        "messages": [
+                            _message(
+                                tool_calls=[
+                                    {"name": "shell", "args": {"command": "pwd"}}
+                                ]
+                            )
+                        ]
+                    }
+                },
+            )
+            yield (
+                ("child:1",),
+                "updates",
+                {
+                    "tools": {
+                        "messages": [
+                            _message(
+                                "directory listing", message_type="tool", name="shell"
+                            )
+                        ]
+                    }
+                },
+            )
             yield ("child:1",), "values", {"not": "the root state"}
             yield _values(root_state)
 
-    result = asyncio.run(factory_worker.stream_agent(Agent(), "do work", "installation-secret"))
+    result = asyncio.run(
+        factory_worker.stream_agent(Agent(), "do work", "installation-secret")
+    )
     output = capsys.readouterr().err
 
     assert streamed_before_completion == ["[smithy] model: Working"]
@@ -101,9 +127,17 @@ def test_stream_agent_redacts_token_split_across_message_chunks(capsys) -> None:
 
     class Agent:
         async def astream(self, _input, **_kwargs):
-            yield (), "messages", (_message("Before install"), {"langgraph_node": "model"})
+            yield (
+                (),
+                "messages",
+                (_message("Before install"), {"langgraph_node": "model"}),
+            )
             streamed_before_completion.append(capsys.readouterr().err)
-            yield (), "messages", (_message("ation-secret after"), {"langgraph_node": "model"})
+            yield (
+                (),
+                "messages",
+                (_message("ation-secret after"), {"langgraph_node": "model"}),
+            )
             yield _values({"structured_response": "done"})
 
     asyncio.run(factory_worker.stream_agent(Agent(), "do work", token))
@@ -117,7 +151,9 @@ def test_stream_agent_redacts_token_split_across_message_chunks(capsys) -> None:
     assert " after" in combined_output
 
 
-@pytest.mark.parametrize("failure", [RuntimeError("stream failed"), asyncio.CancelledError()])
+@pytest.mark.parametrize(
+    "failure", [RuntimeError("stream failed"), asyncio.CancelledError()]
+)
 def test_stream_agent_propagates_stream_failures(failure) -> None:
     class Agent:
         async def astream(self, _input, **_kwargs):
@@ -169,6 +205,12 @@ def test_run_agent_task_keeps_structured_result_and_retry_behavior(tmp_path) -> 
     assert result is complete
     prepare_checkout.assert_called_once()
     assert len(attempts) == 2
-    assert "Previous local attempt 1 did not finish cleanly" in attempts[1][0]["messages"][0]["content"]
-    assert "preserve local changes, and do not delete or reclone it" in attempts[1][0]["messages"][0]["content"]
+    assert (
+        "Previous local attempt 1 did not finish cleanly"
+        in attempts[1][0]["messages"][0]["content"]
+    )
+    assert (
+        "preserve local changes, and do not delete or reclone it"
+        in attempts[1][0]["messages"][0]["content"]
+    )
     assert attempts[0][1]["config"] == {"recursion_limit": 200}

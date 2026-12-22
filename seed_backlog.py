@@ -23,9 +23,13 @@ GATEWAY_URL = os.getenv("GATEWAY_URL", "http://localhost:5276/v1")
 
 class PlannedIssue(BaseModel):
     title: str = Field(description="Imperative, concise GitHub issue title")
-    body: str = Field(description="Markdown body with Context, Files to Reference, and Acceptance Criteria")
+    body: str = Field(
+        description="Markdown body with Context, Files to Reference, and Acceptance Criteria"
+    )
     estimated_lines: int = Field(description="Estimated diff size; must be <= 350")
-    ready: bool = Field(description="True if unambiguous enough to label 'agent-ready' immediately")
+    ready: bool = Field(
+        description="True if unambiguous enough to label 'agent-ready' immediately"
+    )
 
 
 class BacklogPlan(BaseModel):
@@ -59,12 +63,16 @@ def get_repo_config(repo_arg: str | None) -> tuple[str, dict[str, Any]]:
     if not repos:
         raise SystemExit("No repositories defined in repos.yaml")
 
-    target = repo_arg or next((r["repo"] for r in repos if r.get("enabled")), repos[0]["repo"])
+    target = repo_arg or next(
+        (r["repo"] for r in repos if r.get("enabled")), repos[0]["repo"]
+    )
     entry = next((r for r in repos if r["repo"] == target), {"repo": target})
     return target, {**defaults, **entry}
 
 
-def create_single_issue(gh: Github, repo_name: str, title: str, body: str, ready: bool) -> None:
+def create_single_issue(
+    gh: Github, repo_name: str, title: str, body: str, ready: bool
+) -> None:
     repo = gh.get_repo(repo_name)
     labels = ["agent-ready"] if ready else []
     issue = repo.create_issue(title=title, body=body, labels=labels)
@@ -73,7 +81,12 @@ def create_single_issue(gh: Github, repo_name: str, title: str, body: str, ready
 
 
 async def expand_goals_and_create(
-    gh: Github, repo_name: str, repo_cfg: dict[str, Any], repo_path: str, goals: str, auto_label: bool
+    gh: Github,
+    repo_name: str,
+    repo_cfg: dict[str, Any],
+    repo_path: str,
+    goals: str,
+    auto_label: bool,
 ) -> None:
     llm = ChatOpenAI(
         base_url=GATEWAY_URL,
@@ -89,7 +102,11 @@ async def expand_goals_and_create(
     )
 
     state = await agent.ainvoke(
-        {"messages": [{"role": "user", "content": f"Repo: {repo_name}\n\nGoals:\n{goals}"}]}
+        {
+            "messages": [
+                {"role": "user", "content": f"Repo: {repo_name}\n\nGoals:\n{goals}"}
+            ]
+        }
     )
     plan: BacklogPlan = state["structured_response"]
 
@@ -99,18 +116,39 @@ async def expand_goals_and_create(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Seed GitHub issues for smithy-ogg[bot]")
-    parser.add_argument("-r", "--repo", help="Target owner/repo (defaults to first enabled repo in repos.yaml)")
-    parser.add_argument("--ready", action="store_true", help="Apply 'agent-ready' label immediately")
+    parser = argparse.ArgumentParser(
+        description="Seed GitHub issues for smithy-ogg[bot]"
+    )
+    parser.add_argument(
+        "-r",
+        "--repo",
+        help="Target owner/repo (defaults to first enabled repo in repos.yaml)",
+    )
+    parser.add_argument(
+        "--ready", action="store_true", help="Apply 'agent-ready' label immediately"
+    )
 
     # Mode 1: Direct single issue
-    parser.add_argument("-t", "--title", help="Create a single issue directly with this title")
+    parser.add_argument(
+        "-t", "--title", help="Create a single issue directly with this title"
+    )
     parser.add_argument("-b", "--body", default="", help="Issue body for --title")
 
     # Mode 2: AI expansion of a rough bullet list
-    parser.add_argument("-g", "--goals", help="Rough bullet list to expand into multiple issues via local LLM")
-    parser.add_argument("-f", "--goals-file", type=Path, help="Path to a markdown/text file of rough goals")
-    parser.add_argument("--repo-path", default=".", help="Local checkout path for AI context inspection")
+    parser.add_argument(
+        "-g",
+        "--goals",
+        help="Rough bullet list to expand into multiple issues via local LLM",
+    )
+    parser.add_argument(
+        "-f",
+        "--goals-file",
+        type=Path,
+        help="Path to a markdown/text file of rough goals",
+    )
+    parser.add_argument(
+        "--repo-path", default=".", help="Local checkout path for AI context inspection"
+    )
 
     args = parser.parse_args()
     repo_name, repo_cfg = get_repo_config(args.repo)
@@ -119,10 +157,20 @@ def main() -> None:
     if args.title:
         create_single_issue(gh, repo_name, args.title, args.body, ready=args.ready)
     elif args.goals or args.goals_file:
-        goals_text = args.goals_file.read_text(encoding="utf-8") if args.goals_file else args.goals
-        asyncio.run(expand_goals_and_create(gh, repo_name, repo_cfg, args.repo_path, goals_text, args.ready))
+        goals_text = (
+            args.goals_file.read_text(encoding="utf-8")
+            if args.goals_file
+            else args.goals
+        )
+        asyncio.run(
+            expand_goals_and_create(
+                gh, repo_name, repo_cfg, args.repo_path, goals_text, args.ready
+            )
+        )
     else:
-        parser.error("Provide either --title for a single issue or --goals / --goals-file to expand a list.")
+        parser.error(
+            "Provide either --title for a single issue or --goals / --goals-file to expand a list."
+        )
 
 
 if __name__ == "__main__":
