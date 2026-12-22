@@ -1,0 +1,29 @@
+[project]
+name = "smithy"
+version = "0.1.0"
+description = "Local multi-repo software factory powered by deepagents and local LLMs"
+requires-python = ">=3.15"
+dependencies = [
+    "PyGithub>=2.4.0",
+    "PyYAML>=6.0",
+    "pydantic>=2.7",
+    "deepagents",
+    "langchain",
+    "langchain-openai",
+    "keyring",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6.0",
+    "mypy>=1.11.0",
+    "types-PyYAML",
+    "pre-commit>=3.8.0",
+]
+
+[tool.ruff]
+target-version = "py315"
+
+[tool.mypy]
+python_version = "3.15"

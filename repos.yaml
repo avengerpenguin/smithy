@@ -1,0 +1,19 @@
+defaults:
+  model: "unsloth/Qwen4-35B-A3B-GGUF:UD-Q3_K_XL"
+  max_diff_lines: 400
+  max_local_retries: 3
+  poll_interval_seconds: 30
+  protected_paths:
+    - ".github/"
+    - "scripts/verify_agent.sh"
+    - ".pre-commit-config.yaml"
+
+repos:
+  - repo: avengerpenguin/smithy
+    enabled: true
+    model: qwen3-coder-30b
+    max_diff_lines: 350
+    protected_paths:
+      - "tests/golden/"
+      - ".github/"
+      - "scripts/verify_agent.sh"
