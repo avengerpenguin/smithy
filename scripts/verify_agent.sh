@@ -26,3 +26,4 @@ fi
 ruff check .
 mypy factory_worker.py
 pytest -q
+pre-commit run -a
