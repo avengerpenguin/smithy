@@ -35,7 +35,10 @@ class AgentRunResult(BaseModel):
     )
     branch_name: str | None = Field(default=None, description="Git branch name pushed")
     summary: str = Field(
-        description="Concise summary of changes made or why smithy[bot] is blocked",
+        description=(
+            "Concise summary of changes and verification, including additional PRs or "
+            "remaining follow-ups, or why smithy[bot] is blocked"
+        ),
     )
 
 
@@ -155,7 +158,7 @@ def update_issue_state(
 
 def build_system_prompt(repo: str, repo_cfg: dict[str, Any]) -> str:
     protected = ", ".join(f"`{p}`" for p in repo_cfg.get("protected_paths", []))
-    max_lines = repo_cfg.get("max_diff_lines", 400)
+    max_lines = min(repo_cfg.get("max_diff_lines", 350), 350)
     return f"""You are `smithy[bot]`, an autonomous software engineering agent 
     operating inside an isolated Docker workspace for `{repo}`.
 
@@ -171,10 +174,11 @@ print credentials, or include credentials in command arguments or remote URLs.
 
 Persistent memory is stored at `{WORKSPACE_ROOT}/memories`, backed by the host's
 `./.memories` directory. Read `{WORKSPACE_ROOT}/memories/AGENTS.md` and any relevant
-additional notes; the memory index is loaded into your context automatically. Save
-concise, repository-labelled reusable lessons there, not in the disposable checkout.
-Verify memories against the current repository instructions, which take precedence.
-Never save credentials, secrets, or transient logs.
+additional notes; the memory index is loaded into your context automatically. If the
+memory index does not yet exist, continue without it and create it when saving a
+durable lesson. Save concise, repository-labelled reusable lessons there, not in the
+disposable checkout. Verify memories against the current repository instructions,
+which take precedence. Never save credentials, secrets, or transient logs.
 
 HARD GUARDRAILS:
 1. Read `AGENTS.md` in the repository root first and follow all repo-specific 
@@ -182,12 +186,23 @@ conventions.
 2. NEVER modify or delete existing files under `tests/`. You may only add new test 
 files.
 3. NEVER modify protected paths: {protected}.
-4. Keep changes atomic and strictly under {max_lines} changed lines (`git diff 
---shortstat`). If a task is larger, implement the cleanest vertical slice and 
-document follow-ups in the PR body.
-5. Before pushing any commit, you MUST run `./scripts/verify_agent.sh` (and 
+4. Keep each PR's complete diff against its intended base strictly under {max_lines}
+   changed lines (additions plus deletions), including tests and documentation. The
+   stricter repository/CI limit wins over worker configuration; this repository's
+   policy is under 350 changed lines even when `repos.yaml` is higher. Measure the
+   whole PR diff, not just the latest commit or net line change.
+5. If work is oversized, preserve it and apply “tidy first”: separate
+   behavior-preserving cleanup from functional changes, then divide functionality
+   into cohesive, tested vertical slices that create genuinely smaller PR diffs—not
+   merely more commits. Prefer independent PRs; document dependencies and verify
+   each against its own intended base. Do not weaken gates, auto-merge, or force-push
+   over others' work. Use `Refs #<number>` for partial slices and reserve
+   `Closes #<number>` for the PR that completes the entire issue. Include additional
+   PRs and remaining work in the summary while retaining the primary `pr_number`.
+6. Before pushing any commit, you MUST run `./scripts/verify_agent.sh` (and
 `pre-commit run --all-files` if `.pre-commit-config.yaml` exists) and ensure it exits 0.
-6. Always open PRs as **Draft PRs** linked to the issue (`Closes #<number>`). Never 
+7. Always open PRs as **Draft PRs** linked to the issue. Use closing keywords only
+when that PR completes the issue. Never
 push directly to `main`.
 """
 
@@ -415,9 +430,22 @@ async def run_agent_task(
             },
         ),
         memory=[str(memory_dir / "AGENTS.md")],
-        skills=["/memories/skills"],
+        skills=[str(memory_dir / "skills")],
         system_prompt=build_system_prompt(repo, repo_cfg),
         response_format=AgentRunResult,
+    )
+
+    verification_steps = (
+        f"After each push, including the initial PR push, get the current head SHA with "
+        f"`gh pr view {number} --repo {repo} --json headRefOid --jq .headRefOid`, then "
+        f"watch checks using `gh pr checks {number} --repo {repo} --watch --interval 10`. "
+        f"Use `gh run list --repo {repo} --commit <head-sha>` to confirm runs belong to "
+        f"that exact head; allow delayed registration and recheck the PR head before "
+        f"completion. Inspect failed runs with `gh run view <run-id> --repo {repo} "
+        f"--log-failed`, fix the cause, rerun local verification, push, and watch again. "
+        f"Limit work to three watch/repair cycles. Pending, missing, stale, timed-out, "
+        f"or inaccessible checks are unverified: keep investigating or report blocked, "
+        f"never success."
     )
 
     if kind == "new_issue":
@@ -432,7 +460,10 @@ async def run_agent_task(
             f"3. Implement the change and add unit tests.\n"
             f"4. Run `./scripts/verify_agent.sh` and fix any failures.\n"
             f"5. Push `agent/issue-{number}` and open a Draft PR with `gh pr create "
-            f"--draft`, linking the issue with `Closes #{number}`."
+            f"--draft`, linking the issue. Use `Closes #{number}` only if this PR "
+            f"completes the full issue; otherwise use `Refs #{number}` and describe "
+            f"the remaining slices.\n"
+            f"6. {verification_steps}"
         )
     else:
         task_prompt = (
@@ -446,7 +477,8 @@ async def run_agent_task(
             f"For failed workflow runs, inspect the logs with `gh run view <run-id> "
             f"--repo {repo} --log-failed`.\n"
             f"3. Fix the root cause, verify locally with `./scripts/verify_agent.sh`, "
-            f"and push the updated commit."
+            f"and push the updated commit.\n"
+            f"4. {verification_steps}"
         )
 
     max_retries = repo_cfg.get("max_local_retries", 3)

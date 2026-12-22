@@ -20,11 +20,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.15"
+          cache: pip
+          cache-dependency-path: pyproject.toml
 
       - name: Install uv and dependencies
         run: |
-          pip install uv
-          uv pip install --system -e ".[dev]"
+          python -m pip install uv
+          python -m pip install -e ".[dev]"
 
       - name: Enforce max PR diff size
         run: |

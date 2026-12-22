@@ -31,8 +31,44 @@ and container recreation; it is separate from the disposable `/workspace/repo`
 checkout. Read the memory index and any relevant additional notes before work. Save
 concise, repository-labelled, reusable commands, pitfalls, and lessons in this
 directory, updating its `AGENTS.md` index when adding notes. Current repository
-instructions take precedence over stale memories. Never store credentials, secrets,
-or transient logs.
+instructions take precedence over stale memories. A missing index on first use is
+normal; continue without it and create it when saving the first reusable lesson.
+Never store credentials, secrets, or transient logs.
+
+## Remote PR Verification
+After creating a PR or pushing any update, require passing checks for the latest
+pushed head before reporting success:
+
+1. Record the PR's current head SHA with `gh pr view <pr-number> --repo <owner/repo>
+   --json headRefOid --jq .headRefOid`.
+2. Watch checks with `gh pr checks <pr-number> --repo <owner/repo> --watch
+   --interval 10`. Confirm the checks correspond to the recorded head. Allow for
+   delayed registration and use `gh run list --repo <owner/repo> --commit <head-sha>`
+   to find runs for that exact commit; recheck the PR head before completion.
+3. For failed workflow runs, inspect targeted logs with
+   `gh run view <run-id> --repo <owner/repo> --log-failed`. Fix the cause, rerun
+   `PYTHONPATH=. ./scripts/verify_agent.sh`, push, and watch the new head again.
+4. Keep watch/repair attempts bounded. Pending, missing, stale, timed-out, or
+   inaccessible checks are unverified: continue investigating or report the work as
+   blocked. Never report success until checks for the latest pushed head pass.
+
+## Reviewable PRs
+Keep each complete PR diff under 350 changed lines. The CI gate rejects totals above
+350, and a stricter repository-specific limit takes precedence over a worker or
+`repos.yaml` default. Measure the full diff against the PR's intended base, counting
+additions plus deletions, including tests and documentation; do not count only the
+latest commit or use net line change. For example, use
+`git diff --shortstat <base>...HEAD` and add the reported insertions and deletions.
+
+If the diff is too large, preserve the work and apply “tidy first”: separate
+behavior-preserving cleanup from functional changes, using a focused cleanup PR when
+it helps. Then divide behavior into cohesive, tested vertical slices that produce
+genuinely smaller PR diffs; adding more commits to one oversized PR does not split
+it. Prefer independent slices. Document dependencies and intended bases for linked
+PRs, and verify each against its own base. Do not weaken gates, merge automatically,
+or force-push over others' work. Use `Refs #<number>` for partial slices and reserve
+`Closes #<number>` for the PR that completes the issue. Include additional PRs and
+remaining work in the agent summary while retaining the primary `pr_number`.
 
 ## Guardrails & Rules
 1. Never modify or delete existing files under `tests/golden/`. You may add new test files under `tests/`.
