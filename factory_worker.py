@@ -59,8 +59,10 @@ def _read_secret(name: str, default_filename: str) -> str:
     secret_path = Path(os.getenv(file_env_var, str(SECRET_DIR / default_filename)))
     try:
         secret = secret_path.read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeError):
-        raise SystemExit(f"Unable to read required {name} secret from {secret_path}") from None
+    except OSError, UnicodeError:
+        raise SystemExit(
+            f"Unable to read required {name} secret from {secret_path}"
+        ) from None
     if not secret:
         raise SystemExit(f"Required {name} secret is empty: {secret_path}")
     return secret
@@ -68,7 +70,9 @@ def _read_secret(name: str, default_filename: str) -> str:
 
 def load_github_app_credentials() -> tuple[int, int, str]:
     app_id_text = _read_secret("GITHUB_APP_ID", "github_app_id")
-    installation_id_text = _read_secret("GITHUB_INSTALLATION_ID", "github_installation_id")
+    installation_id_text = _read_secret(
+        "GITHUB_INSTALLATION_ID", "github_installation_id"
+    )
     private_key = _read_secret("GITHUB_PRIVATE_KEY", "github_private_key")
     try:
         app_id = int(app_id_text)
@@ -77,11 +81,15 @@ def load_github_app_credentials() -> tuple[int, int, str]:
     try:
         installation_id = int(installation_id_text)
     except ValueError:
-        raise SystemExit("GITHUB_INSTALLATION_ID secret must contain an integer") from None
+        raise SystemExit(
+            "GITHUB_INSTALLATION_ID secret must contain an integer"
+        ) from None
     if app_id <= 0:
         raise SystemExit("GITHUB_APP_ID secret must contain a positive integer")
     if installation_id <= 0:
-        raise SystemExit("GITHUB_INSTALLATION_ID secret must contain a positive integer")
+        raise SystemExit(
+            "GITHUB_INSTALLATION_ID secret must contain a positive integer"
+        )
     return app_id, installation_id, private_key
 
 
@@ -103,13 +111,15 @@ def preflight_repo_ready(gh: Github, repo_full_name: str) -> tuple[bool, str]:
         try:
             repo.get_contents(required_file)
         except GithubException:
-            return False, (f"Missing required onboarding file `{required_file}` on "
-                           f"default branch.")
+            return False, (
+                f"Missing required onboarding file `{required_file}` on default branch."
+            )
     return True, "ok"
 
 
 def fetch_next_work_item(
-    gh: Github, enabled_repos: dict[str, dict[str, Any]],
+    gh: Github,
+    enabled_repos: dict[str, dict[str, Any]],
 ) -> tuple[str, str, Issue] | None:
     """Query all enabled repos in one Search API call per priority tier."""
     if not enabled_repos:
@@ -159,7 +169,7 @@ def update_issue_state(
 def build_system_prompt(repo: str, repo_cfg: dict[str, Any]) -> str:
     protected = ", ".join(f"`{p}`" for p in repo_cfg.get("protected_paths", []))
     max_lines = min(repo_cfg.get("max_diff_lines", 350), 350)
-    return f"""You are `smithy[bot]`, an autonomous software engineering agent 
+    return f"""You are `smithy[bot]`, an autonomous software engineering agent
     operating inside an isolated Docker workspace for `{repo}`.
 
 Shell commands and file tools share the physical container filesystem. Shell commands run
@@ -181,9 +191,9 @@ disposable checkout. Verify memories against the current repository instructions
 which take precedence. Never save credentials, secrets, or transient logs.
 
 HARD GUARDRAILS:
-1. Read `AGENTS.md` in the repository root first and follow all repo-specific 
+1. Read `AGENTS.md` in the repository root first and follow all repo-specific
 conventions.
-2. NEVER modify or delete existing files under `tests/`. You may only add new test 
+2. NEVER modify or delete existing files under `tests/`. You may only add new test
 files.
 3. NEVER modify protected paths: {protected}.
 4. Keep each PR's complete diff against its intended base strictly under {max_lines}
@@ -208,7 +218,10 @@ push directly to `main`.
 
 
 def _run_checkout_command(
-    backend: LocalShellBackend, operation: str, command: str, token: str,
+    backend: LocalShellBackend,
+    operation: str,
+    command: str,
+    token: str,
 ) -> None:
     result = backend.execute(command)
     if result.exit_code == 0:
@@ -223,13 +236,21 @@ def _run_checkout_command(
 
 
 def prepare_repository_checkout(
-    backend: LocalShellBackend, repo: str, kind: str, issue_number: int, token: str,
+    backend: LocalShellBackend,
+    repo: str,
+    kind: str,
+    issue_number: int,
+    token: str,
 ) -> None:
-    """Clone the repository and, for CI work, check out the requested pull request."""
+    """Clone, install hooks, and, for CI work, check out the requested pull request."""
     checkout_path = WORKSPACE_ROOT / "repo"
     print(f"[smithy] Preparing checkout for {repo}", file=sys.stderr, flush=True)
-    clone_command = "gh repo clone " + shlex.quote(repo) + " " + shlex.quote(str(checkout_path))
+    clone_command = (
+        "gh repo clone " + shlex.quote(repo) + " " + shlex.quote(str(checkout_path))
+    )
     _run_checkout_command(backend, "clone", clone_command, token)
+    install_command = f"cd {shlex.quote(str(checkout_path))} && pre-commit install"
+    _run_checkout_command(backend, "pre_commit_install", install_command, token)
 
     if kind == "ci_fix":
         checkout_command = (
@@ -275,19 +296,28 @@ def _message_text(message: Any) -> str:
         elif isinstance(block, dict):
             text = block.get("text") or block.get("reasoning") or block.get("summary")
             if text:
-                label = "thinking" if block.get("type") in ("reasoning", "thinking") else ""
+                label = (
+                    "thinking" if block.get("type") in ("reasoning", "thinking") else ""
+                )
                 parts.append(f"[{label}] {text}" if label else str(text))
 
     for source in (message, getattr(message, "additional_kwargs", {})):
         if isinstance(source, dict):
             reasoning = next(
-                (source[key] for key in ("reasoning", "reasoning_content", "thinking") if source.get(key)),
+                (
+                    source[key]
+                    for key in ("reasoning", "reasoning_content", "thinking")
+                    if source.get(key)
+                ),
                 None,
             )
         else:
             reasoning = next(
-                (getattr(source, key, None) for key in ("reasoning", "reasoning_content", "thinking")
-                 if getattr(source, key, None)),
+                (
+                    getattr(source, key, None)
+                    for key in ("reasoning", "reasoning_content", "thinking")
+                    if getattr(source, key, None)
+                ),
                 None,
             )
         if reasoning:
@@ -380,14 +410,16 @@ async def normalize_file_path_args(request, handler):
         args = dict(request.tool_call["args"])
         if "path" in args and "file_path" not in args:
             args["file_path"] = args.pop("path")
-            request = request.override(
-                tool_call={**request.tool_call, "args": args}
-            )
+            request = request.override(tool_call={**request.tool_call, "args": args})
     return await handler(request)
 
 
 async def run_agent_task(
-    token: str, kind: str, repo: str, issue: Issue, repo_cfg: dict[str, Any],
+    token: str,
+    kind: str,
+    repo: str,
+    issue: Issue,
+    repo_cfg: dict[str, Any],
 ) -> AgentRunResult:
     repo_dir = WORKSPACE_ROOT / "repo"
     WORKSPACE_ROOT.mkdir(parents=True, exist_ok=True)
@@ -563,7 +595,7 @@ async def worker_loop() -> None:
                     add_labels=["agent-stuck"],
                     remove_labels=["agent-working"],
                     comment=f"🛑 **`smithy-ogg[bot]` got stuck** and stopped "
-                            f"retrying.\n\n**Reason:** {result.summary}",
+                    f"retrying.\n\n**Reason:** {result.summary}",
                 )
                 print(
                     f"[smithy] Stuck on {repo}#{issue.number}: {result.summary}",

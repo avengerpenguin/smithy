@@ -5,6 +5,8 @@
 
 ## Architecture
 - `factory_worker.py`: Main polling daemon, GitHub App authentication (`PyGithub`), pre-flight repo checks, and `deepagents` execution loop.
+  Checkout preparation runs `pre-commit install` after cloning, before the agent starts;
+  local retries reuse the checkout and installed hooks.
 - `repos.yaml`: Registry of managed repositories, model overrides, and guardrail thresholds.
 - `scripts/verify_agent.sh`: Deterministic verification gate run both locally before push and in GitHub Actions CI.
 - `tests/`: Unit tests using `pytest` and `unittest.mock.MagicMock` (never make live GitHub or LLM network calls in tests).

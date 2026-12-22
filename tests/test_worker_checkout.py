@@ -1,4 +1,5 @@
 import asyncio
+import shlex
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -21,12 +22,16 @@ def test_checkout_is_ready_before_agent_creation_and_old_checkout_is_removed(
     class Agent:
         async def astream(self, agent_input, **_kwargs):
             captured["prompt"] = agent_input["messages"][0]["content"]
-            yield (), "values", {
-                "structured_response": factory_worker.AgentRunResult(
-                    status="pr_opened", pr_number=23, summary="done"
-                ),
-                "messages": [],
-            }
+            yield (
+                (),
+                "values",
+                {
+                    "structured_response": factory_worker.AgentRunResult(
+                        status="pr_opened", pr_number=23, summary="done"
+                    ),
+                    "messages": [],
+                },
+            )
 
     def execute(_backend, command):
         if command.startswith("gh repo clone "):
@@ -34,6 +39,11 @@ def test_checkout_is_ready_before_agent_creation_and_old_checkout_is_removed(
             assert not (checkout / "stale.txt").exists()
             checkout.mkdir()
             (checkout / "AGENTS.md").write_text("repository rules\n", encoding="utf-8")
+            return SimpleNamespace(output="", exit_code=0)
+        if command.endswith("&& pre-commit install"):
+            events.append(("pre_commit_install", command))
+            assert command == f"cd {shlex.quote(str(checkout))} && pre-commit install"
+            assert (checkout / "AGENTS.md").is_file()
             return SimpleNamespace(output="", exit_code=0)
         if "gh pr checkout" in command:
             events.append(("pull_request_checkout", command))
@@ -65,7 +75,7 @@ def test_checkout_is_ready_before_agent_creation_and_old_checkout_is_removed(
             )
         )
 
-    expected_operations = ["clone"]
+    expected_operations = ["clone", "pre_commit_install"]
     if kind == "ci_fix":
         expected_operations.append("pull_request_checkout")
     expected_operations.append("agent")
@@ -76,13 +86,18 @@ def test_checkout_is_ready_before_agent_creation_and_old_checkout_is_removed(
     assert "gh repo clone" not in captured["prompt"]
     assert "`file_path` argument (not `path`)" in captured["system_prompt"]
     if kind == "ci_fix":
-        assert "gh pr checkout 7 --repo owner/repo" in events[1][1]
+        assert "gh pr checkout 7 --repo owner/repo" in events[2][1]
         assert "with PR #7 checked out" in captured["prompt"]
 
 
 @pytest.mark.parametrize(
     ("kind", "failed_operation"),
-    [("new_issue", "clone"), ("ci_fix", "pull_request_checkout")],
+    [
+        ("new_issue", "clone"),
+        ("new_issue", "pre_commit_install"),
+        ("ci_fix", "pre_commit_install"),
+        ("ci_fix", "pull_request_checkout"),
+    ],
 )
 def test_checkout_failure_is_actionable_redacted_and_stops_agent_setup(
     tmp_path, kind, failed_operation
@@ -92,14 +107,17 @@ def test_checkout_failure_is_actionable_redacted_and_stops_agent_setup(
     def execute(_backend, command):
         if command.startswith("gh repo clone "):
             if failed_operation == "clone":
-                return SimpleNamespace(
-                    output=f"remote rejected {token}", exit_code=17
-                )
+                return SimpleNamespace(output=f"remote rejected {token}", exit_code=17)
             checkout = tmp_path / "repo"
             checkout.mkdir()
             (checkout / "AGENTS.md").write_text("rules\n", encoding="utf-8")
             return SimpleNamespace(output="", exit_code=0)
+        if command.endswith("&& pre-commit install"):
+            if failed_operation == "pre_commit_install":
+                return SimpleNamespace(output=f"install rejected {token}", exit_code=17)
+            return SimpleNamespace(output="", exit_code=0)
         if "gh pr checkout" in command:
+            assert failed_operation == "pull_request_checkout"
             return SimpleNamespace(output=f"checkout rejected {token}", exit_code=17)
         raise AssertionError(f"Unexpected shell command: {command}")
 
@@ -150,6 +168,9 @@ def test_local_retry_reuses_checkout_and_preserves_changes(tmp_path) -> None:
             yield (), "values", {"structured_response": response, "messages": []}
 
     def execute(_backend, command):
+        if command.endswith("&& pre-commit install"):
+            events.append(("pre_commit_install", command))
+            return SimpleNamespace(output="", exit_code=0)
         assert command.startswith("gh repo clone ")
         events.append(("clone", command))
         checkout.mkdir()
@@ -174,4 +195,32 @@ def test_local_retry_reuses_checkout_and_preserves_changes(tmp_path) -> None:
 
     assert result.status == "pr_opened"
     assert [event for event, _ in events].count("clone") == 1
+    assert [event for event, _ in events].count("pre_commit_install") == 1
     assert [event for event, _ in events].count("attempt") == 2
+
+
+def test_checkout_installs_real_precommit_hook_in_path_with_spaces(tmp_path) -> None:
+    workspace = tmp_path / "workspace with spaces"
+    workspace.mkdir()
+    checkout = workspace / "repo"
+    backend = factory_worker.LocalShellBackend(
+        root_dir=str(workspace), virtual_mode=False, inherit_env=True
+    )
+    real_execute = backend.execute
+
+    def execute(command):
+        if command.startswith("gh repo clone "):
+            return real_execute(f"git init {shlex.quote(str(checkout))}")
+        return real_execute(command)
+
+    with (
+        patch.object(factory_worker, "WORKSPACE_ROOT", workspace),
+        patch.object(backend, "execute", side_effect=execute),
+    ):
+        factory_worker.prepare_repository_checkout(
+            backend, "owner/repo", "new_issue", 7, "installation-token"
+        )
+
+    hook = checkout / ".git" / "hooks" / "pre-commit"
+    assert hook.is_file()
+    assert "pre_commit" in hook.read_text(encoding="utf-8")
