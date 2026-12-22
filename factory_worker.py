@@ -169,6 +169,13 @@ GitHub CLI (`gh`) and HTTPS Git authentication are preconfigured in the image. S
 subprocesses receive the task's `GH_TOKEN` at runtime. Never run interactive login,
 print credentials, or include credentials in command arguments or remote URLs.
 
+Persistent memory is stored at `{WORKSPACE_ROOT}/memories`, backed by the host's
+`./.memories` directory. Read `{WORKSPACE_ROOT}/memories/AGENTS.md` and any relevant
+additional notes; the memory index is loaded into your context automatically. Save
+concise, repository-labelled reusable lessons there, not in the disposable checkout.
+Verify memories against the current repository instructions, which take precedence.
+Never save credentials, secrets, or transient logs.
+
 HARD GUARDRAILS:
 1. Read `AGENTS.md` in the repository root first and follow all repo-specific 
 conventions.
@@ -304,7 +311,7 @@ async def stream_agent(agent: Any, prompt: str, token: str) -> dict[str, Any]:
     active_message: tuple[Any, Any] | None = None
     async for namespace, mode, chunk in agent.astream(
         {"messages": [{"role": "user", "content": prompt}]},
-        config={"recursion_limit": 80},
+        config={"recursion_limit": 200},
         stream_mode=["messages", "updates", "values"],
         subgraphs=True,
     ):
@@ -359,6 +366,8 @@ async def run_agent_task(
 ) -> AgentRunResult:
     repo_dir = WORKSPACE_ROOT / "repo"
     WORKSPACE_ROOT.mkdir(parents=True, exist_ok=True)
+    memory_dir = WORKSPACE_ROOT / "memories"
+    memory_dir.mkdir(parents=True, exist_ok=True)
     if repo_dir.exists():
         shutil.rmtree(repo_dir)
 
@@ -395,7 +404,8 @@ async def run_agent_task(
                 "/large_tool_results/": StateBackend(),
             },
         ),
-        memory=["/memories/AGENTS.md"],
+        memory=[str(memory_dir / "AGENTS.md")],
+        skills=["/memories/skills"],
         system_prompt=build_system_prompt(repo, repo_cfg),
         response_format=AgentRunResult,
     )

@@ -9,7 +9,7 @@ import keyring
 import yaml
 from deepagents import create_deep_agent
 from deepagents.backends import FilesystemBackend
-from github import Auth, Github, GithubIntegration
+from github import Auth, Github
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field
 

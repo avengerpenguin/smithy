@@ -15,7 +15,7 @@ services:
       - github_private_key
     volumes:
       - ./repos.yaml:/app/repos.yaml:ro
-      - ./.memories:/memories:rw
+      - ./.memories:/workspace/memories:rw
     tmpfs:
       - /workspace:exec,size=4G
 
