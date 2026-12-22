@@ -30,5 +30,13 @@ repos:
       - id: python-no-eval
       - id: python-no-log-warn
       - id: rst-backticks
+  - repo: local
+    hooks:
+      - id: pytest
+        name: run unit tests with pytest
+        entry: python -m pytest -q
+        language: system
+        pass_filenames: false
+        types: [ python ]
 default_language_version:
   python: python3.15
