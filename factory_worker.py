@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import shlex
 import shutil
 import sys
 from itertools import islice
@@ -10,21 +11,20 @@ from typing import Any
 
 import yaml
 from deepagents import create_deep_agent
-from deepagents.backends import LocalShellBackend
+from deepagents.backends import CompositeBackend, LocalShellBackend, StateBackend
 from github import Auth, Github, GithubException, GithubIntegration
 from github.Issue import Issue
-from langchain.mcp import MCPAdapter
+from langchain.agents.middleware import wrap_tool_call
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
 
 # --- Environment & Gateway Config ---
-GATEWAY_URL = os.getenv("GATEWAY_URL", "http://host.docker.internal:5276/v1")
+GATEWAY_URL = os.getenv("GATEWAY_URL", "http://host.docker.internal:8080/v1")
 CONFIG_PATH = Path(os.getenv("SMITHY_CONFIG", "/app/repos.yaml"))
 WORKSPACE_ROOT = Path("/workspace")
 SECRET_DIR = Path("/run/secrets")
-GITHUB_MCP_URL = "https://api.githubcopilot.com/mcp/"
 
 
 class AgentRunResult(BaseModel):
@@ -33,10 +33,10 @@ class AgentRunResult(BaseModel):
         default=None,
         description="The PR number created or updated",
     )
-branch_name: str | None = Field(default=None, description="Git branch name pushed")
-summary: str = Field(
-    description="Concise summary of changes made or why smithy[bot] is blocked",
-)
+    branch_name: str | None = Field(default=None, description="Git branch name pushed")
+    summary: str = Field(
+        description="Concise summary of changes made or why smithy[bot] is blocked",
+    )
 
 
 def load_config() -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
@@ -159,6 +159,16 @@ def build_system_prompt(repo: str, repo_cfg: dict[str, Any]) -> str:
     return f"""You are `smithy[bot]`, an autonomous software engineering agent 
     operating inside an isolated Docker workspace for `{repo}`.
 
+Shell commands and file tools share the physical container filesystem. Shell commands run
+with `{WORKSPACE_ROOT}` as their working directory; use absolute paths such as
+`{WORKSPACE_ROOT}/repo/AGENTS.md` or paths relative to `{WORKSPACE_ROOT}`. The checkout
+for this task is already prepared at `{WORKSPACE_ROOT}/repo` before you start. For
+`read_file`, pass the `file_path` argument (not `path`).
+
+GitHub CLI (`gh`) and HTTPS Git authentication are preconfigured in the image. Shell
+subprocesses receive the task's `GH_TOKEN` at runtime. Never run interactive login,
+print credentials, or include credentials in command arguments or remote URLs.
+
 HARD GUARDRAILS:
 1. Read `AGENTS.md` in the repository root first and follow all repo-specific 
 conventions.
@@ -175,35 +185,36 @@ push directly to `main`.
 """
 
 
-async def discover_github_tools(token: str) -> list[Any]:
-    """Connect to GitHub MCP and report structured, credential-safe failures."""
-    try:
-        adapter = MCPAdapter({
-            "mcpServers": {
-                "github": {
-                    "transport": "http",
-                    "url": GITHUB_MCP_URL,
-                    "headers": {
-                        "Authorization": f"Bearer {token}"
-                    }
-                },
-            },
-        })
-        return await adapter.list_tools()
-    except Exception as error:
-        def redact(value: Any) -> str:
-            return str(value).replace(token, "[REDACTED]") if token else str(value)
+def _run_checkout_command(
+    backend: LocalShellBackend, operation: str, command: str, token: str,
+) -> None:
+    result = backend.execute(command)
+    if result.exit_code == 0:
+        return
 
-        logger.error(
-            "[smithy] GitHub MCP tool discovery failed: endpoint=%s operation=list_tools "
-            "error_type=%s code=%s message=%s data=%s",
-            GITHUB_MCP_URL,
-            type(error).__name__,
-            redact(getattr(error, "code", None)),
-            redact(getattr(error, "message", str(error))),
-            redact(getattr(error, "data", None)),
+    output = str(result.output).replace(token, "[REDACTED]").strip()[:1000]
+    details = f" details={output}" if output else ""
+    raise RuntimeError(
+        f"Repository preparation failed: operation={operation} "
+        f"exit_code={result.exit_code}{details}"
+    )
+
+
+def prepare_repository_checkout(
+    backend: LocalShellBackend, repo: str, kind: str, issue_number: int, token: str,
+) -> None:
+    """Clone the repository and, for CI work, check out the requested pull request."""
+    checkout_path = WORKSPACE_ROOT / "repo"
+    print(f"[smithy] Preparing checkout for {repo}", file=sys.stderr, flush=True)
+    clone_command = "gh repo clone " + shlex.quote(repo) + " " + shlex.quote(str(checkout_path))
+    _run_checkout_command(backend, "clone", clone_command, token)
+
+    if kind == "ci_fix":
+        checkout_command = (
+            f"cd {shlex.quote(str(checkout_path))} && gh pr checkout {issue_number} "
+            f"--repo {shlex.quote(repo)}"
         )
-        raise
+        _run_checkout_command(backend, "pull_request_checkout", checkout_command, token)
 
 
 class _ProgressRedactor:
@@ -330,12 +341,42 @@ async def stream_agent(agent: Any, prompt: str, token: str) -> dict[str, Any]:
     return state
 
 
+@wrap_tool_call
+async def normalize_file_path_args(request, handler):
+    """Map 'path' -> 'file_path' so 3-bit local models never trip on deepagents file tool schemas."""
+    if request.tool_call["name"] in ("read_file", "write_file", "edit_file"):
+        args = dict(request.tool_call["args"])
+        if "path" in args and "file_path" not in args:
+            args["file_path"] = args.pop("path")
+            request = request.override(
+                tool_call={**request.tool_call, "args": args}
+            )
+    return await handler(request)
+
+
 async def run_agent_task(
     token: str, kind: str, repo: str, issue: Issue, repo_cfg: dict[str, Any],
 ) -> AgentRunResult:
     repo_dir = WORKSPACE_ROOT / "repo"
+    WORKSPACE_ROOT.mkdir(parents=True, exist_ok=True)
     if repo_dir.exists():
         shutil.rmtree(repo_dir)
+
+    backend = LocalShellBackend(
+        root_dir=str(WORKSPACE_ROOT),
+        virtual_mode=False,
+        env={
+            "GH_TOKEN": token,
+            "GH_PROMPT_DISABLED": "1",
+            "GIT_TERMINAL_PROMPT": "0",
+        },
+        inherit_env=True,
+    )
+    number = issue.number
+    checkout_path = WORKSPACE_ROOT / "repo"
+    await asyncio.to_thread(
+        prepare_repository_checkout, backend, repo, kind, number, token
+    )
 
     llm = ChatOpenAI(
         base_url=GATEWAY_URL,
@@ -344,39 +385,46 @@ async def run_agent_task(
         temperature=0.1,
     )
 
-    tools = await discover_github_tools(token)
-
     agent = create_deep_agent(
         model=llm,
-        tools=tools,
-        backend=LocalShellBackend(root_dir=str(WORKSPACE_ROOT)),
+        middleware=[normalize_file_path_args],
+        backend=CompositeBackend(
+            default=backend,
+            routes={
+                "/conversation_history/": StateBackend(),
+                "/large_tool_results/": StateBackend(),
+            },
+        ),
+        memory=["/memories/AGENTS.md"],
         system_prompt=build_system_prompt(repo, repo_cfg),
         response_format=AgentRunResult,
     )
-
-    clone_url = f"https://x-access-token:{token}@github.com{repo}.git"
-    number = issue.number
 
     if kind == "new_issue":
         task_prompt = (
             f"Implement GitHub Issue #{number} in `{repo}`: {issue.title}\n\n"
             f"Issue Description:\n{issue.body or '(no description)'}\n\n"
+            f"The repository is already cloned at `{checkout_path}`.\n"
             f"Steps:\n"
-            f"1. Clone `{clone_url}` into `/workspace/repo`.\n"
-            f"2. Create and checkout branch `agent/issue-{number}`.\n"
-            f"3. Read `AGENTS.md`, implement the change, and add unit tests.\n"
+            f"1. Read `{checkout_path}/AGENTS.md` using `read_file` with the "
+            f"`file_path` argument, then follow its instructions.\n"
+            f"2. Create and checkout branch `agent/issue-{number}` in `{checkout_path}`.\n"
+            f"3. Implement the change and add unit tests.\n"
             f"4. Run `./scripts/verify_agent.sh` and fix any failures.\n"
-            f"5. Push `agent/issue-{number}` and open a Draft PR referencing `Closes "
-            f"#{number}`."
+            f"5. Push `agent/issue-{number}` and open a Draft PR with `gh pr create "
+            f"--draft`, linking the issue with `Closes #{number}`."
         )
     else:
         task_prompt = (
             f"CI failed on Pull Request #{number} in `{repo}`: {issue.title}\n\n"
+            f"The repository is already cloned at `{checkout_path}` with PR #{number} "
+            f"checked out.\n"
             f"Steps:\n"
-            f"1. Use the GitHub MCP tools to inspect the failing check runs and error "
-            f"logs on PR #{number}.\n"
-            f"2. Clone `{clone_url}` into `/workspace/repo` and checkout the PR's "
-            f"head branch.\n"
+            f"1. Read `{checkout_path}/AGENTS.md` using `read_file` with the "
+            f"`file_path` argument, then follow its instructions.\n"
+            f"2. Inspect failing checks with `gh pr checks {number} --repo {repo}`. "
+            f"For failed workflow runs, inspect the logs with `gh run view <run-id> "
+            f"--repo {repo} --log-failed`.\n"
             f"3. Fix the root cause, verify locally with `./scripts/verify_agent.sh`, "
             f"and push the updated commit."
         )
@@ -390,8 +438,9 @@ async def run_agent_task(
             prompt += (
                 f"\n\nPrevious local attempt {attempt - 1} did not finish cleanly "
                 f"(status={last_result.status}, summary={last_result.summary}). "
-                f"Inspect `/workspace/repo`, fix the remaining problem, and ensure a "
-                f"Draft PR is open."
+                f"Resume in the existing `/workspace/repo` checkout, preserve local "
+                f"changes, and do not delete or reclone it. Fix the remaining problem "
+                f"and ensure a Draft PR is open."
             )
 
         state = await stream_agent(agent, prompt, token)

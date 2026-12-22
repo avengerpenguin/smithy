@@ -9,11 +9,16 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
+    gh \
     curl \
     ca-certificates \
     gnupg \
     pre-commit  \
     && rm -rf /var/lib/apt/lists/*
+
+RUN gh config set git_protocol https --host github.com \
+    && git config --system credential.https://github.com.helper '' \
+    && git config --system --add credential.https://github.com.helper '!gh auth git-credential'
 
 # Install uv / uvx
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/

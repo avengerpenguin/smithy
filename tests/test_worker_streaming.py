@@ -1,6 +1,6 @@
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -119,7 +119,7 @@ def test_run_agent_task_keeps_structured_result_and_retry_behavior(tmp_path) -> 
     with (
         patch.object(factory_worker, "WORKSPACE_ROOT", tmp_path),
         patch.object(factory_worker, "ChatOpenAI"),
-        patch.object(factory_worker, "discover_github_tools", new=AsyncMock(return_value=[])),
+        patch.object(factory_worker, "prepare_repository_checkout") as prepare_checkout,
         patch.object(factory_worker, "create_deep_agent", return_value=Agent()),
     ):
         result = asyncio.run(
@@ -133,6 +133,8 @@ def test_run_agent_task_keeps_structured_result_and_retry_behavior(tmp_path) -> 
         )
 
     assert result is complete
+    prepare_checkout.assert_called_once()
     assert len(attempts) == 2
     assert "Previous local attempt 1 did not finish cleanly" in attempts[1][0]["messages"][0]["content"]
+    assert "preserve local changes, and do not delete or reclone it" in attempts[1][0]["messages"][0]["content"]
     assert attempts[0][1]["config"] == {"recursion_limit": 80}

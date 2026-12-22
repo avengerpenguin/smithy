@@ -1,72 +1,53 @@
 import asyncio
-import logging
-from unittest.mock import AsyncMock, Mock, patch
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
 import factory_worker
 
 
-def test_discover_github_tools_uses_bearer_token_and_returns_tools() -> None:
-    token = "installation-token"
-    tools = [Mock(name="github_tool")]
-    adapter = Mock()
-    adapter.list_tools = AsyncMock(return_value=tools)
+@pytest.mark.parametrize("kind", ["new_issue", "ci_fix"])
+def test_agent_uses_builtin_tools_and_gh_prompts_without_mcp(tmp_path, kind) -> None:
+    captured = {}
 
-    with patch.object(factory_worker, "MCPAdapter", return_value=adapter) as mcp_adapter:
-        result = asyncio.run(factory_worker.discover_github_tools(token))
+    class Agent:
+        async def astream(self, agent_input, **_kwargs):
+            captured["prompt"] = agent_input["messages"][0]["content"]
+            yield (), "values", {
+                "structured_response": factory_worker.AgentRunResult(
+                    status="blocked", summary="done"
+                ),
+                "messages": [],
+            }
 
-    mcp_adapter.assert_called_once_with({
-        "mcpServers": {
-            "github": {
-                "transport": "http",
-                "url": "https://api.githubcopilot.com/mcp/",
-                "headers": {"Authorization": f"Bearer {token}"},
-            },
-        },
-    })
-    adapter.list_tools.assert_awaited_once_with()
-    assert result == tools
+    def create_agent(**kwargs):
+        captured["agent_options"] = kwargs
+        return Agent()
 
-
-def test_discover_github_tools_logs_safe_jsonrpc_error_and_reraises(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    token = "sensitive-installation-token"
-    error = RuntimeError("Server returned an error response")
-    error.code = -32600
-    error.message = f"Rejected {token}"
-    error.data = {"detail": token}
-    adapter = Mock()
-    adapter.list_tools = AsyncMock(side_effect=error)
-
-    caplog.set_level(logging.ERROR)
     with (
-        patch.object(factory_worker, "MCPAdapter", return_value=adapter),
-        pytest.raises(RuntimeError) as raised,
+        patch.object(factory_worker, "WORKSPACE_ROOT", tmp_path),
+        patch.object(factory_worker, "ChatOpenAI"),
+        patch.object(factory_worker, "prepare_repository_checkout"),
+        patch.object(factory_worker, "create_deep_agent", side_effect=create_agent),
     ):
-        asyncio.run(factory_worker.discover_github_tools(token))
+        asyncio.run(
+            factory_worker.run_agent_task(
+                "installation-token",
+                kind,
+                "owner/repo",
+                SimpleNamespace(number=7, title="Task", body="Description"),
+                {"model": "test-model", "max_local_retries": 1},
+            )
+        )
 
-    assert raised.value is error
-    assert factory_worker.GITHUB_MCP_URL in caplog.text
-    assert "operation=list_tools" in caplog.text
-    assert "code=-32600" in caplog.text
-    assert "Rejected [REDACTED]" in caplog.text
-    assert "detail': '[REDACTED]'" in caplog.text
-    assert token not in caplog.text
-
-
-def test_discover_github_tools_propagates_cancellation_without_logging(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    adapter = Mock()
-    adapter.list_tools = AsyncMock(side_effect=asyncio.CancelledError)
-
-    caplog.set_level(logging.ERROR)
-    with (
-        patch.object(factory_worker, "MCPAdapter", return_value=adapter),
-        pytest.raises(asyncio.CancelledError),
-    ):
-        asyncio.run(factory_worker.discover_github_tools("installation-token"))
-
-    assert not caplog.records
+    options = captured["agent_options"]
+    prompt = captured["prompt"]
+    assert "tools" not in options
+    assert "middleware" in options
+    assert "GitHub MCP" not in prompt
+    if kind == "ci_fix":
+        assert "gh pr checks 7 --repo owner/repo" in prompt
+        assert "gh run view <run-id> --repo owner/repo --log-failed" in prompt
+    else:
+        assert "gh pr create --draft" in prompt
