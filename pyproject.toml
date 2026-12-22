@@ -8,7 +8,7 @@ dependencies = [
     "PyYAML>=6.0",
     "pydantic>=2.7",
     "deepagents",
-    "langchain",
+    "langchain[mcp]",
     "langchain-openai",
     "keyring",
 ]
@@ -21,6 +21,9 @@ dev = [
     "types-PyYAML",
     "pre-commit>=3.8.0",
 ]
+
+[tool.setuptools]
+py-modules = []
 
 [tool.ruff]
 target-version = "py315"

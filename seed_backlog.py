@@ -38,7 +38,14 @@ Before outputting the plan:
 
 
 def get_github_client() -> Github:
-    return Github(auth=Auth.Token(keyring.get_password(getpass.getuser(), "GITHUB_TOKEN")))
+    username = getpass.getuser()
+    token = keyring.get_password("GITHUB_TOKEN", username)
+    if not token:
+        raise SystemExit(
+            f"GitHub token not found in the macOS keychain for account {username!r}. "
+            f"Add it with: security add-generic-password -a {username} -s GITHUB_TOKEN -w"
+        )
+    return Github(auth=Auth.Token(token))
 
 
 def get_repo_config(repo_arg: str | None) -> tuple[str, dict[str, Any]]:
