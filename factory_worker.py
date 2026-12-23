@@ -485,6 +485,7 @@ async def run_agent_task(
         api_key=SecretStr("local-gateway"),
         model=repo_cfg["model"],
         temperature=0.1,
+        timeout=3600,
     )
 
     agent = create_deep_agent(
