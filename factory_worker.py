@@ -7,7 +7,7 @@ import shutil
 import sys
 from itertools import islice
 from pathlib import Path
-from typing import Any
+from typing import Any, Counter
 
 import yaml
 from deepagents import create_deep_agent
@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field, SecretStr
 logger = logging.getLogger(__name__)
 
 # --- Environment & Gateway Config ---
-GATEWAY_URL = os.getenv("GATEWAY_URL", "http://host.docker.internal:8080/v1")
+GATEWAY_URL = os.getenv("GATEWAY_URL", "http://host.docker.internal:5276/v1")
 CONFIG_PATH = Path(os.getenv("SMITHY_CONFIG", "/app/repos.yaml"))
 WORKSPACE_ROOT = Path("/workspace")
 SECRET_DIR = Path("/run/secrets")
@@ -432,6 +432,23 @@ async def normalize_file_path_args(request, handler):
     return await handler(request)
 
 
+def make_loop_breaker(max_identical_calls: int = 4):
+    seen_calls: Counter[str] = Counter()
+
+    @wrap_tool_call
+    async def break_tool_loops(request, handler):
+        sig = f"{request.tool_call['name']}:{hash(str(request.tool_call['args']))}"
+        seen_calls[sig] += 1
+        if seen_calls[sig] > max_identical_calls:
+            raise RuntimeError(
+                f"Circuit breaker: agent repeated identical call to `{request.tool_call['name']}` "
+                f"more than {max_identical_calls} times."
+            )
+        return await handler(request)
+
+    return break_tool_loops
+
+
 async def run_agent_task(
     token: str,
     kind: str,
@@ -471,7 +488,7 @@ async def run_agent_task(
 
     agent = create_deep_agent(
         model=llm,
-        middleware=[normalize_file_path_args],
+        middleware=[normalize_file_path_args, make_loop_breaker()],
         backend=CompositeBackend(
             default=backend,
             routes={
