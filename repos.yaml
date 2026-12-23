@@ -1,5 +1,5 @@
 defaults:
-  model: "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS"
+  model: "unsloth/Muse-Glimmer-1.5-30B-GGUF:Q8_0"
   max_diff_lines: 400
   max_local_retries: 3
   poll_interval_seconds: 30

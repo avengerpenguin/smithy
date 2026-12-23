@@ -5,9 +5,10 @@ import os
 import shlex
 import shutil
 import sys
+from collections import Counter
 from itertools import islice
 from pathlib import Path
-from typing import Any, Counter
+from typing import Any
 
 import yaml
 from deepagents import create_deep_agent
@@ -558,6 +559,7 @@ async def run_agent_task(
 
     max_retries = repo_cfg.get("max_local_retries", 3)
     last_result: AgentRunResult | None = None
+    last_result_was_missing = False
 
     for attempt in range(1, max_retries + 1):
         prompt = task_prompt
@@ -569,9 +571,30 @@ async def run_agent_task(
                 f"changes, and do not delete or reclone it. Fix the remaining problem "
                 f"and ensure a Draft PR is open."
             )
+            if last_result_was_missing:
+                prompt += (
+                    " The previous attempt did not return the required structured "
+                    "result. Return a valid structured response; missing output is "
+                    "not success."
+                )
 
         state = await stream_agent(agent, prompt, token)
-        last_result = state["structured_response"]
+        last_result = state.get("structured_response")
+        last_result_was_missing = last_result is None
+        if last_result_was_missing:
+            logger.warning(
+                "[smithy] Missing structured response kind=%s repo=%s issue=%s "
+                "attempt=%s/%s",
+                kind,
+                repo,
+                issue.number,
+                attempt,
+                max_retries,
+            )
+            last_result = AgentRunResult(
+                status="blocked",
+                summary="Agent did not return the required structured result.",
+            )
         if last_result.status in ("pr_opened", "pr_updated") and last_result.pr_number:
             return last_result
         if last_result.status == "decomposed":

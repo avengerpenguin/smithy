@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from types import SimpleNamespace
 from typing import TypedDict
 from unittest.mock import patch
@@ -214,3 +215,77 @@ def test_run_agent_task_keeps_structured_result_and_retry_behavior(tmp_path) -> 
         in attempts[1][0]["messages"][0]["content"]
     )
     assert attempts[0][1]["config"] == {"recursion_limit": 200}
+
+
+def _run_task_with_states(tmp_path, kind, states, retry_count=2):
+    attempts = []
+
+    class Agent:
+        async def astream(self, agent_input, **_kwargs):
+            attempts.append(agent_input)
+            state = states[min(len(attempts) - 1, len(states) - 1)]
+            yield _values(state)
+
+    with (
+        patch.object(factory_worker, "WORKSPACE_ROOT", tmp_path),
+        patch.object(factory_worker, "ChatOpenAI"),
+        patch.object(factory_worker, "prepare_repository_checkout"),
+        patch.object(factory_worker, "create_deep_agent", return_value=Agent()),
+    ):
+        result = asyncio.run(
+            factory_worker.run_agent_task(
+                "installation-token",
+                kind,
+                "owner/repo",
+                SimpleNamespace(number=7, title="Task", body="Description"),
+                {"model": "test-model", "max_local_retries": retry_count},
+            )
+        )
+
+    return result, attempts
+
+
+@pytest.mark.parametrize("kind", ["new_issue", "ci_fix"])
+@pytest.mark.parametrize("missing_state", [None, "absent"])
+def test_run_agent_task_retries_missing_structured_response_and_recovers(
+    tmp_path, kind, missing_state
+) -> None:
+    completed = SimpleNamespace(status="pr_opened", pr_number=23, summary="done")
+    missing = {"messages": []}
+    if missing_state is None:
+        missing["structured_response"] = None
+
+    result, attempts = _run_task_with_states(
+        tmp_path,
+        kind,
+        [missing, {"structured_response": completed, "messages": []}],
+    )
+
+    assert result is completed
+    assert len(attempts) == 2
+    retry_prompt = attempts[1]["messages"][0]["content"]
+    assert "required structured result" in retry_prompt
+    assert "preserve local changes" in retry_prompt
+
+
+@pytest.mark.parametrize("kind", ["new_issue", "ci_fix"])
+@pytest.mark.parametrize("missing_state", [None, "absent"])
+def test_run_agent_task_returns_blocked_after_missing_results(
+    tmp_path, caplog, kind, missing_state
+) -> None:
+    caplog.set_level(logging.WARNING, logger=factory_worker.__name__)
+    missing = {"messages": []}
+    if missing_state is None:
+        missing["structured_response"] = None
+
+    result, attempts = _run_task_with_states(tmp_path, kind, [missing])
+
+    assert result.status == "blocked"
+    assert "structured result" in result.summary.lower()
+    assert len(attempts) == 2
+    assert f"kind={kind}" in caplog.text
+    assert "repo=owner/repo" in caplog.text
+    assert "issue=7" in caplog.text
+    assert "attempt=1/2" in caplog.text
+    assert "attempt=2/2" in caplog.text
+    assert "installation-token" not in caplog.text
