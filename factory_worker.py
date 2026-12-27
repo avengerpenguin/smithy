@@ -582,7 +582,7 @@ async def run_agent_task(
         state = await stream_agent(agent, prompt, token)
         last_result = state.get("structured_response")
         last_result_was_missing = last_result is None
-        if last_result_was_missing:
+        if last_result is None:
             logger.warning(
                 "[smithy] Missing structured response kind=%s repo=%s issue=%s "
                 "attempt=%s/%s",
