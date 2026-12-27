@@ -127,15 +127,70 @@ def preflight_repo_ready(gh: Github, repo_full_name: str) -> tuple[bool, str]:
     return True, "ok"
 
 
+def _open_pr_needs_attention(pr: Any) -> bool:
+    """Return True when a bot-authored open PR has failing checks, conflicts,
+    or an outstanding change request."""
+    try:
+        head_sha = pr.head.sha
+        commit = pr.get_commit(head_sha)
+        for check_run in commit.get_check_runs():
+            if check_run.status == "completed" and check_run.conclusion in (
+                "failure",
+                "timed_out",
+                "cancelled",
+                "action_required",
+            ):
+                return True
+        if pr.mergeable_state == "dirty":
+            return True
+        for review in pr.get_reviews():
+            if review.state == "CHANGES_REQUESTED":
+                return True
+    except GithubException:
+        return False
+    return False
+
+
 def fetch_next_work_item(
     gh: Github,
     enabled_repos: dict[str, dict[str, Any]],
 ) -> tuple[str, str, Issue] | None:
-    """Query all enabled repos in one Search API call per priority tier."""
+    """Query all enabled repos in one Search API call per priority tier.
+
+    Bot-authored open PRs needing attention (failing checks, conflicts, or
+    requested changes) outrank labelled CI fixes and new issues.
+    """
     if not enabled_repos:
         return None
 
     repo_qualifiers = " ".join(f"repo:{r}" for r in enabled_repos)
+
+    # Tier 1: open PRs authored by the bot that need attention.
+    try:
+        login = gh.get_user().login
+    except GithubException:
+        login = None
+    if isinstance(login, str) and login:
+        query = f"is:open is:pr author:{login} {repo_qualifiers}"
+        for issue in islice(
+            gh.search_issues(query=query, sort="updated", order="asc"), 5
+        ):
+            repo_full = issue.repository.full_name
+            if repo_full not in enabled_repos:
+                continue
+            ok, reason = preflight_repo_ready(gh, repo_full)
+            if not ok:
+                print(
+                    f"[smithy] Skipping {repo_full}#{issue.number}: {reason}",
+                    flush=True,
+                )
+                continue
+            try:
+                pr = issue.as_pull_request()
+            except GithubException:
+                continue
+            if _open_pr_needs_attention(pr):
+                return "open_pr", repo_full, issue
 
     for kind, label in [("ci_fix", "agent-fix-ci"), ("new_issue", "agent-ready")]:
         query = f"is:open label:{label} {repo_qualifiers}"
@@ -274,7 +329,7 @@ def prepare_repository_checkout(
     install_command = f"cd {shlex.quote(str(checkout_path))} && pre-commit install"
     _run_checkout_command(backend, "pre_commit_install", install_command, token)
 
-    if kind == "ci_fix":
+    if kind in ("ci_fix", "open_pr"):
         checkout_command = (
             f"cd {shlex.quote(str(checkout_path))} && gh pr checkout {issue_number} "
             f"--repo {shlex.quote(repo)}"
@@ -635,6 +690,30 @@ async def run_agent_task(
             f"completes the full issue; otherwise use `Refs #{number}` and describe "
             f"the remaining slices.\n"
             f"6. {verification_steps}"
+        )
+    elif kind == "open_pr":
+        task_prompt = (
+            f"Your open Pull Request #{number} in `{repo}` needs attention: "
+            f"{issue.title}\n\n"
+            f"The repository is already cloned at `{checkout_path}` with PR #{number} "
+            f"checked out.\n"
+            f"Steps:\n"
+            f"1. Read `{checkout_path}/AGENTS.md` using `read_file` with the "
+            f"`file_path` argument, then follow its instructions.\n"
+            f"2. Diagnose the problem: inspect failing checks with "
+            f"`gh pr checks {number} --repo {repo}` (and `gh run view <run-id> "
+            f"--repo {repo} --log-failed` for failed workflow runs), check for "
+            f"merge conflicts with `gh pr view {number} --repo {repo} --json "
+            f"mergeable,mergeableState`, and read any requested changes with "
+            f"`gh pr view {number} --repo {repo} --json reviews,comments`.\n"
+            f"3. Fix the root cause: if checks fail, fix the code; if the PR has "
+            f"conflicts, rebase onto `origin/main` and resolve them; if reviewers "
+            f"requested changes, address each comment. Verify locally with "
+            f"`./scripts/verify_agent.sh`.\n"
+            f"4. Push the updated commits to the existing PR branch with "
+            f"`git push --force-with-lease` when the history was rewritten, or a "
+            f"plain `git push` otherwise. Do not open a new PR.\n"
+            f"5. {verification_steps}"
         )
     else:
         task_prompt = (

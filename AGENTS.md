@@ -1,7 +1,7 @@
 # AGENTS.md — Smithy Repository Guide
 
 ## Overview
-`smithy` is a multi-repo polling software factory that claims `agent-ready` issues and `agent-fix-ci` pull requests across configured repositories and executes them using `deepagents`.
+`smithy` is a multi-repo polling software factory that claims `agent-ready` issues, `agent-fix-ci` pull requests, and bot-authored open PRs needing attention (failing checks, merge conflicts, or requested changes) across configured repositories and executes them using `deepagents`.
 
 ## Architecture
 - `factory_worker.py`: Main polling daemon, GitHub App authentication (`PyGithub`), pre-flight repo checks, and `deepagents` execution loop.
