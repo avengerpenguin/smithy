@@ -9,7 +9,7 @@
   local retries reuse the checkout and installed hooks.
 - `repos.yaml`: Registry of managed repositories, model overrides, and guardrail thresholds.
 - Set `defaults.max_tokens` in `repos.yaml` to choose the requested model output limit
-  (currently 4096); individual repository entries can override it. The worker passes
+  (currently 8192); individual repository entries can override it. The worker passes
   this as `max_tokens` to `ChatOpenAI`, which sends `max_completion_tokens` to the
   OpenAI-compatible gateway. Omit the setting or use `null` to leave the limit to the
   gateway; configured values must be positive integers. This is the requested limit,
