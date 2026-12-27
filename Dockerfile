@@ -13,7 +13,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     ca-certificates \
     gnupg \
-    pre-commit  \
+    pre-commit \
+    ripgrep \
     && rm -rf /var/lib/apt/lists/*
 
 RUN gh config set git_protocol https --host github.com \
