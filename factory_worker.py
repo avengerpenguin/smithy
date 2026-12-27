@@ -5,10 +5,13 @@ import os
 import shlex
 import shutil
 import sys
+import tempfile
+import traceback
 from collections import Counter
 from itertools import islice
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace, TracebackType
+from typing import Any, Self
 
 import yaml
 from deepagents import create_deep_agent
@@ -377,7 +380,88 @@ def _format_tool_call(call: Any) -> str:
     return f"[smithy] tool call: {name} {_truncate_trace(rendered_args)}\n"
 
 
-async def stream_agent(agent: Any, prompt: str, token: str) -> dict[str, Any]:
+class _FailureLog:
+    def __init__(self, number: int, token: str) -> None:
+        self._secret = json.dumps(token)[1:-1]
+        self._file = None
+        self.path: Path | None = None
+        self.keep = False
+        directory = Path(
+            os.getenv("SMITHY_FAILURE_LOG_DIR") or WORKSPACE_ROOT / "failure_logs"
+        )
+        try:
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            self._file = tempfile.NamedTemporaryFile(  # noqa: SIM115 - closed in __exit__
+                mode="w",
+                encoding="utf-8",
+                buffering=1,
+                delete=False,
+                dir=directory,
+                prefix=f"smithy-{number}-",
+                suffix=".jsonl",
+            )
+            self.path = Path(self._file.name)
+        except OSError:
+            logger.warning("[smithy] Could not open diagnostic log in %s", directory)
+
+    def __enter__(self) -> Self:
+        return self
+
+    @staticmethod
+    def _serialize(value: Any) -> Any:
+        if isinstance(value, BaseModel):
+            return value.model_dump(warnings=False)
+        if isinstance(value, SimpleNamespace):
+            return vars(value)
+        if isinstance(value, BaseException):
+            return "".join(traceback.format_exception(value))
+        return str(value)
+
+    def record(self, event: str, **fields: Any) -> None:
+        if self._file is None:
+            return
+        try:
+            line = json.dumps({"event": event, **fields}, default=self._serialize)
+            if self._secret:
+                line = line.replace(self._secret, "[REDACTED]")
+            self._file.write(line + "\n")
+        except Exception:  # noqa: BLE001 - diagnostics must not interrupt the agent
+            logger.warning(
+                "[smithy] Could not record %s in diagnostic log %s", event, self.path
+            )
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        if self._file is None or self.path is None:
+            return
+        if exc is not None:
+            self.keep = True
+            self.record("exception", traceback=exc)
+        try:
+            self._file.close()
+        except OSError:
+            logger.warning("[smithy] Could not close diagnostic log %s", self.path)
+        if self.keep:
+            logger.warning("[smithy] Retained diagnostic log: %s", self.path)
+        else:
+            try:
+                self.path.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("[smithy] Could not remove diagnostic log %s", self.path)
+
+
+async def stream_agent(
+    agent: Any,
+    prompt: str,
+    token: str,
+    *,
+    failure_log: _FailureLog | None = None,
+    attempt: int = 1,
+) -> dict[str, Any]:
     """Stream agent activity to stderr and return the final root graph state."""
     redactor = _ProgressRedactor(token)
     state: dict[str, Any] | None = None
@@ -388,6 +472,10 @@ async def stream_agent(agent: Any, prompt: str, token: str) -> dict[str, Any]:
         stream_mode=["messages", "updates", "values"],
         subgraphs=True,
     ):
+        if failure_log is not None:
+            failure_log.record(
+                "stream", attempt=attempt, namespace=namespace, mode=mode, data=chunk
+            )
         if mode == "messages":
             message, metadata = chunk
             text = _message_text(message)
@@ -457,6 +545,14 @@ async def run_agent_task(
     issue: Issue,
     repo_cfg: dict[str, Any],
 ) -> AgentRunResult:
+    max_tokens = repo_cfg.get("max_tokens")
+    if max_tokens is not None and (
+        isinstance(max_tokens, bool)
+        or not isinstance(max_tokens, int)
+        or max_tokens <= 0
+    ):
+        raise ValueError("max_tokens must be a positive integer or null")
+
     repo_dir = WORKSPACE_ROOT / "repo"
     WORKSPACE_ROOT.mkdir(parents=True, exist_ok=True)
     memory_dir = WORKSPACE_ROOT / "memories"
@@ -480,14 +576,20 @@ async def run_agent_task(
         prepare_repository_checkout, backend, repo, kind, number, token
     )
 
+    model_kwargs: dict[str, Any] = {}
+    if max_tokens is not None:
+        model_kwargs["max_tokens"] = max_tokens
+
     llm = ChatOpenAI(
         base_url=GATEWAY_URL,
         api_key=SecretStr("local-gateway"),
         model=repo_cfg["model"],
         temperature=0.1,
         timeout=3600,
+        **model_kwargs,
     )
 
+    system_prompt = build_system_prompt(repo, repo_cfg)
     agent = create_deep_agent(
         model=llm,
         middleware=[normalize_file_path_args, make_loop_breaker()],
@@ -500,7 +602,7 @@ async def run_agent_task(
         ),
         memory=[str(memory_dir / "AGENTS.md")],
         skills=[str(memory_dir / "skills")],
-        system_prompt=build_system_prompt(repo, repo_cfg),
+        system_prompt=system_prompt,
         response_format=AgentRunResult,
     )
 
@@ -559,6 +661,33 @@ async def run_agent_task(
     )
 
     max_retries = repo_cfg.get("max_local_retries", 3)
+    with _FailureLog(number, token) as failure_log:
+        failure_log.record(
+            "task_started",
+            kind=kind,
+            repo=repo,
+            issue=number,
+            model=repo_cfg["model"],
+            max_tokens=max_tokens,
+            max_attempts=max_retries,
+            system_prompt=system_prompt,
+            response_schema=AgentRunResult.model_json_schema(),
+        )
+        return await _run_agent_attempts(
+            agent, task_prompt, token, kind, repo, number, max_retries, failure_log
+        )
+
+
+async def _run_agent_attempts(
+    agent: Any,
+    task_prompt: str,
+    token: str,
+    kind: str,
+    repo: str,
+    number: int,
+    max_retries: int,
+    failure_log: _FailureLog,
+) -> AgentRunResult:
     last_result: AgentRunResult | None = None
     last_result_was_missing = False
 
@@ -579,7 +708,10 @@ async def run_agent_task(
                     "not success."
                 )
 
-        state = await stream_agent(agent, prompt, token)
+        failure_log.record("attempt_started", attempt=attempt, prompt=prompt)
+        state = await stream_agent(
+            agent, prompt, token, failure_log=failure_log, attempt=attempt
+        )
         last_result = state.get("structured_response")
         last_result_was_missing = last_result is None
         if last_result is None:
@@ -588,7 +720,7 @@ async def run_agent_task(
                 "attempt=%s/%s",
                 kind,
                 repo,
-                issue.number,
+                number,
                 attempt,
                 max_retries,
             )
@@ -596,15 +728,26 @@ async def run_agent_task(
                 status="blocked",
                 summary="Agent did not return the required structured result.",
             )
+        failure_log.record(
+            "attempt_finished",
+            attempt=attempt,
+            result=last_result,
+            missing_structured_response=last_result_was_missing,
+        )
         if last_result.status in ("pr_opened", "pr_updated") and last_result.pr_number:
             return last_result
         if last_result.status == "decomposed":
             return last_result
 
-    return last_result or AgentRunResult(
+    result = last_result or AgentRunResult(
         status="blocked",
         summary="Exhausted local retries without producing a valid PR.",
     )
+    failure_log.record("retries_exhausted", result=result)
+    failure_log.keep = True
+    if failure_log.path is not None:
+        result.summary += f"\n\nDiagnostic log: `{failure_log.path.name}`. See worker logs for its location."
+    return result
 
 
 async def worker_loop() -> None:

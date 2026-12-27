@@ -17,6 +17,7 @@ services:
     volumes:
       - ./repos.yaml:/app/repos.yaml:ro
       - ./.memories:/workspace/memories:rw
+      - ./.failure-logs:/workspace/failure_logs:rw
     tmpfs:
       - /workspace:exec,size=4G
 

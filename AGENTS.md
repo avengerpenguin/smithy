@@ -8,6 +8,12 @@
   Checkout preparation runs `pre-commit install` after cloning, before the agent starts;
   local retries reuse the checkout and installed hooks.
 - `repos.yaml`: Registry of managed repositories, model overrides, and guardrail thresholds.
+- Set `defaults.max_tokens` in `repos.yaml` to choose the requested model output limit
+  (currently 4096); individual repository entries can override it. The worker passes
+  this as `max_tokens` to `ChatOpenAI`, which sends `max_completion_tokens` to the
+  OpenAI-compatible gateway. Omit the setting or use `null` to leave the limit to the
+  gateway; configured values must be positive integers. This is the requested limit,
+  not a guarantee of the effective gateway/model limit.
 - `scripts/verify_agent.sh`: Deterministic verification gate run both locally before push and in GitHub Actions CI.
 - `tests/`: Unit tests using `pytest` and `unittest.mock.MagicMock` (never make live GitHub or LLM network calls in tests).
 
@@ -42,6 +48,19 @@ Before returning a final result, decide whether the task produced a reusable les
 when it did, write or update a concise repository-labelled note under `/workspace/memories`
 and update its `AGENTS.md` index. Preserve unrelated existing notes, confirm the write
 succeeded, and never store credentials, secrets, or transient logs.
+
+## Failure Diagnostics
+When the agent exhausts its local attempts or its stream raises, the worker retains
+one private JSONL file under `/workspace/failure_logs` (host `./.failure-logs` in
+Compose). Recover it using the filename in the blocked summary or the full path
+in the worker warning. Set `SMITHY_FAILURE_LOG_DIR` in the worker environment
+to override the directory; in Docker, keep the override on persistent storage.
+Files contain the configured prompts, response schema, all emitted graph events
+before console truncation, attempt outcomes, and any traceback. Successful or
+decomposed tasks discard their traces. The worker masks the installation token
+when it occurs in a record, but logs may contain private code, split or encoded
+credentials, or other secrets. Review and sanitize them before sharing with a
+model, and delete old logs when no longer needed.
 
 ## Remote PR Verification
 After creating a PR or pushing any update, require passing checks for the latest
