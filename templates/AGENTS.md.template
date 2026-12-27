@@ -1,0 +1,23 @@
+# AGENTS.md — {{PROJECT_NAME}} Guide
+
+## Overview
+{{DESCRIPTION}}
+
+This repository uses {{LANGUAGE}}.
+
+## Commands
+Run commands from the repository root.
+
+- Install dependencies: `{{INSTALL_COMMAND}}`
+- Lint: `{{LINT_COMMAND}}`
+- Typecheck: `{{TYPECHECK_COMMAND}}`
+- Run tests: `{{TEST_COMMAND}}`
+- Full verification gate: `{{VERIFY_COMMAND}}`
+
+## Repository-Specific Guidance
+{{REPO_SPECIFIC_GUIDANCE}}
+
+## Guardrails & Rules
+1. Never modify or delete existing tests without approval.
+2. Keep pull requests small and atomic.
+3. Always run `{{VERIFY_COMMAND}}` before pushing.

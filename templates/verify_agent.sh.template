@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Deterministic verification gate for {{PROJECT_NAME}} ({{LANGUAGE}}).
+# Run this before pushing; CI runs the same script.
+
+{{LINT_COMMAND}}
+{{TYPECHECK_COMMAND}}
+{{TEST_COMMAND}}
+{{EXTRA_CHECKS}}
