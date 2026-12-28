@@ -131,16 +131,16 @@ def _open_pr_needs_attention(pr: Any) -> bool:
     """Return True when a bot-authored open PR has failing checks, conflicts,
     or an outstanding change request."""
     try:
-        head_sha = pr.head.sha
-        commit = pr.get_commit(head_sha)
-        for check_run in commit.get_check_runs():
-            if check_run.status == "completed" and check_run.conclusion in (
-                "failure",
-                "timed_out",
-                "cancelled",
-                "action_required",
-            ):
-                return True
+        commits = list(pr.get_commits())
+        if commits:
+            for check_run in commits[-1].get_check_runs():
+                if check_run.status == "completed" and check_run.conclusion in (
+                    "failure",
+                    "timed_out",
+                    "cancelled",
+                    "action_required",
+                ):
+                    return True
         if pr.mergeable_state == "dirty":
             return True
         for review in pr.get_reviews():

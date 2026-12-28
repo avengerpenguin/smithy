@@ -21,7 +21,6 @@ def _pr(
     fail: bool = False,
 ) -> Mock:
     pr = Mock()
-    pr.head.sha = "abc123"
     commit = Mock()
     if fail:
         commit.get_check_runs.side_effect = GithubException(500, {})
@@ -30,7 +29,7 @@ def _pr(
             SimpleNamespace(status=status, conclusion=conclusion)
             for status, conclusion in check_runs
         ]
-    pr.get_commit.return_value = commit
+    pr.get_commits.return_value = [commit]
     pr.mergeable_state = mergeable_state
     pr.get_reviews.return_value = [SimpleNamespace(state=state) for state in reviews]
     return pr
@@ -143,6 +142,51 @@ def test_open_pr_skips_repo_failing_preflight() -> None:
         work = factory_worker.fetch_next_work_item(gh, {"owner/repo": {}})
 
     assert work is None
+
+
+class _StrictCommit:
+    def __init__(self, check_runs) -> None:
+        self._check_runs = check_runs
+
+    def get_check_runs(self):
+        return [
+            SimpleNamespace(status=status, conclusion=conclusion)
+            for status, conclusion in self._check_runs
+        ]
+
+
+class _StrictPullRequest:
+    """Exposes only the real PyGithub PullRequest API used by the worker.
+
+    A bare Mock() would silently invent pr.get_commit(), hiding the fact
+    that PyGithub has no such method; this stub fails loudly instead.
+    """
+
+    def __init__(self, *, check_runs=(), mergeable_state="clean", reviews=()) -> None:
+        self._check_runs = check_runs
+        self.mergeable_state = mergeable_state
+        self._reviews = reviews
+
+    def get_commits(self):
+        return [_StrictCommit(self._check_runs)]
+
+    def get_reviews(self):
+        return [SimpleNamespace(state=state) for state in self._reviews]
+
+
+def test_open_pr_detection_uses_real_pygithub_api() -> None:
+    assert factory_worker._open_pr_needs_attention(
+        _StrictPullRequest(check_runs=[("completed", "failure")])
+    )
+    assert factory_worker._open_pr_needs_attention(
+        _StrictPullRequest(mergeable_state="dirty")
+    )
+    assert factory_worker._open_pr_needs_attention(
+        _StrictPullRequest(reviews=["CHANGES_REQUESTED"])
+    )
+    assert not factory_worker._open_pr_needs_attention(
+        _StrictPullRequest(check_runs=[("completed", "success")])
+    )
 
 
 def test_open_pr_tier_skipped_when_identity_lookup_fails() -> None:
